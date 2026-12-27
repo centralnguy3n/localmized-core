@@ -1,0 +1,983 @@
+diff --git a/third_party/blink/renderer/core/html/canvas/canvas_rendering_context.cc b/third_party/blink/renderer/core/html/canvas/canvas_rendering_context.cc
+index 81cde11..b3c8243 100644
+--- a/third_party/blink/renderer/core/html/canvas/canvas_rendering_context.cc
++++ b/third_party/blink/renderer/core/html/canvas/canvas_rendering_context.cc
+@@ -368,6 +368,25 @@ scoped_refptr<StaticBitmapImage> CanvasRenderingContext::WithNoise(
+   return HasNoise() ? localmized::WithNoise(std::move(image)) : image;
+ }
+ 
++bool CanvasRenderingContext::SourceHasNoise(const CanvasImageSource& source) {
++  if (!source.IsCanvasElement() && !source.IsOffscreenCanvas()) {
++    return false;
++  }
++  const CanvasRenderingContext* const context =
++      static_cast<const CanvasRenderingContextHost&>(source).RenderingContext();
++  return context && context->HasNoise();
++}
++
++scoped_refptr<Image> CanvasRenderingContext::WithSourceNoise(
++    const CanvasImageSource& source,
++    scoped_refptr<Image> image) {
++  auto* const bitmap = DynamicTo<StaticBitmapImage>(image.get());
++  if (!bitmap || !SourceHasNoise(source)) {
++    return image;
++  }
++  return localmized::WithNoise(bitmap);
++}
++
+ void CanvasRenderingContext::DidDraw(
+     const gfx::Rect& dirty_rect,
+     CanvasPerformanceMonitor::DrawType draw_type) {
+diff --git a/third_party/blink/renderer/core/html/canvas/canvas_rendering_context.h b/third_party/blink/renderer/core/html/canvas/canvas_rendering_context.h
+index 8bbda64..abacc41 100644
+--- a/third_party/blink/renderer/core/html/canvas/canvas_rendering_context.h
++++ b/third_party/blink/renderer/core/html/canvas/canvas_rendering_context.h
+@@ -200,9 +200,12 @@ class CORE_EXPORT CanvasRenderingContext
+   void DidDraw(const gfx::Rect& dirty_rect, CanvasPerformanceMonitor::DrawType);
+ 
+   bool HasNoise() const;
+-  void SetHasNoise() { has_noise_ = true; }
++  void SetHasNoise(bool has_noise) { has_noise_ = has_noise; }
+   scoped_refptr<StaticBitmapImage> WithNoise(
+       scoped_refptr<StaticBitmapImage> image) const;
++  static bool SourceHasNoise(const CanvasImageSource& source);
++  static scoped_refptr<Image> WithSourceNoise(const CanvasImageSource& source,
++                                              scoped_refptr<Image> image);
+ 
+   // Returns a StaticBitmapImage containing the current content, or nullptr if
+   // it was not possible to obtain that content.
+diff --git a/third_party/blink/renderer/core/imagebitmap/image_bitmap.cc b/third_party/blink/renderer/core/imagebitmap/image_bitmap.cc
+index e8cc930..6f62bc8 100644
+--- a/third_party/blink/renderer/core/imagebitmap/image_bitmap.cc
++++ b/third_party/blink/renderer/core/imagebitmap/image_bitmap.cc
+@@ -23,6 +23,7 @@
+ #include "third_party/blink/renderer/bindings/core/v8/to_v8_traits.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_throw_dom_exception.h"
+ #include "third_party/blink/renderer/core/dom/dom_exception.h"
++#include "third_party/blink/renderer/core/html/canvas/canvas_rendering_context.h"
+ #include "third_party/blink/renderer/core/html/canvas/html_canvas_element.h"
+ #include "third_party/blink/renderer/core/html/canvas/image_data.h"
+ #include "third_party/blink/renderer/core/html/canvas/image_element_base.h"
+@@ -368,6 +369,7 @@ ImageBitmap::ImageBitmap(HTMLCanvasElement* canvas,
+       canvas->GetSourceImageForCanvas(&status, gfx::SizeF());
+   if (status != kNormalSourceImageStatus)
+     return;
++  image_input = CanvasRenderingContext::WithSourceNoise(*canvas, image_input);
+   scoped_refptr<StaticBitmapImage> input =
+       To<StaticBitmapImage>(image_input.get());
+ 
+@@ -389,6 +391,8 @@ ImageBitmap::ImageBitmap(OffscreenCanvas* offscreen_canvas,
+   SourceImageStatus status;
+   scoped_refptr<Image> raw_input = offscreen_canvas->GetSourceImageForCanvas(
+       &status, gfx::SizeF(offscreen_canvas->Size()));
++  raw_input =
++      CanvasRenderingContext::WithSourceNoise(*offscreen_canvas, raw_input);
+   scoped_refptr<StaticBitmapImage> input =
+       To<StaticBitmapImage>(raw_input.get());
+   raw_input = nullptr;
+diff --git a/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc b/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
+index 897bc48..9c506b8 100644
+--- a/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
++++ b/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
+@@ -833,6 +833,7 @@ bool OffscreenCanvas::PushFrame(
+     return false;
+   }
+   exported_resource->SetOriginClean(OriginClean());
++  exported_resource->SetHasNoise(context_ && context_->HasNoise());
+   current_frame_damage_rect_.Intersect(gfx::Rect(Size()));
+ 
+   // We can't submit empty CompositorFrames, but contexts not always obeys it
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+index 059a038..9888bd6 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+@@ -1154,6 +1154,7 @@ void BaseRenderingContext2D::UpdateRecordingLimits(bool is_graphite) {
+ void BaseRenderingContext2D::ResetInternal() {
+   Canvas2DRecorderContext::ResetInternal();
+   clear_frame_ = true;
++  SetHasNoise(false);
+   if (!OriginClean()) {
+     // Flush the clear canvas immediately if canvas is tainted to
+     // preventively block non-CORS data exfiltration.
+@@ -1650,8 +1651,11 @@ void BaseRenderingContext2D::PutByteArray(const SkPixmap& source,
+     info = info.makeAlphaType(kUnpremul_SkAlphaType);
+   }
+ 
+-  WritePixels(info, source.addr(source_rect.x(), source_rect.y()),
+-              source.rowBytes(), dest_x, dest_y);
++  if (WritePixels(info, source.addr(source_rect.x(), source_rect.y()),
++                  source.rowBytes(), dest_x, dest_y) &&
++      source_rect.size() == gfx::Size(Width(), Height())) {
++    SetHasNoise(false);
++  }
+ }
+ 
+ String BaseRenderingContext2D::letterSpacing() const {
+@@ -1736,6 +1740,7 @@ void BaseRenderingContext2D::InitializeForRecording(
+ 
+ void BaseRenderingContext2D::RecordingCleared() {
+   clear_frame_ = true;
++  SetHasNoise(false);
+   if (shared_image_provider_) {
+     must_preserve_content_on_copy_on_write_ = false;
+   }
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_2d_recorder_context.cc b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_2d_recorder_context.cc
+index 790eff3..17c3f67 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_2d_recorder_context.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_2d_recorder_context.cc
+@@ -2369,17 +2369,7 @@ void Canvas2DRecorderContext::drawImage(CanvasImageSource* image_source,
+ 
+   WillDrawImage(image_source, image && image->IsTextureBacked());
+ 
+-  if (CanvasRenderingContextHost* const host = GetCanvasRenderingContextHost();
+-      host && host->RenderingContext() &&
+-      (image_source->IsCanvasElement() || image_source->IsOffscreenCanvas())) {
+-    const CanvasRenderingContext* const source =
+-        static_cast<CanvasRenderingContextHost*>(image_source)
+-            ->RenderingContext();
+-    if (source && source->HasNoise()) {
+-      host->RenderingContext()->SetHasNoise();
+-    }
+-  }
+-
++  const bool has_noise = CanvasRenderingContext::SourceHasNoise(*image_source);
+   const bool is_opaque = image_source->IsOpaque();
+   ResolveFilterAndEnsureOriginTaintedByContent(image_source);
+ 
+@@ -2402,6 +2392,11 @@ void Canvas2DRecorderContext::drawImage(CanvasImageSource* image_source,
+       is_opaque ? CanvasRenderingContext2DState::kOpaqueImage
+                 : CanvasRenderingContext2DState::kNonOpaqueImage,
+       CanvasPerformanceMonitor::DrawType::kImage, /*resolve_filter=*/false);
++
++  if (CanvasRenderingContextHost* const host = GetCanvasRenderingContextHost();
++      has_noise && host && host->RenderingContext()) {
++    host->RenderingContext()->SetHasNoise(true);
++  }
+ }
+ 
+ bool Canvas2DRecorderContext::RectContainsTransformedRect(
+@@ -2564,6 +2559,9 @@ CanvasPattern* Canvas2DRecorderContext::createPattern(
+     return nullptr;
+   }
+ 
++  image_for_rendering = CanvasRenderingContext::WithSourceNoise(
++      *image_source, std::move(image_for_rendering));
++
+   bool origin_clean = !WouldTaintCanvasOrigin(image_source);
+   return MakeGarbageCollected<CanvasPattern>(std::move(image_for_rendering),
+                                              repeat_mode, origin_clean,
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d.cc
+index 8b40a49..e8829fc 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d.cc
+@@ -1048,6 +1048,7 @@ void CanvasRenderingContext2D::Reshape(gfx::Size old_size, gfx::Size new_size) {
+   ResetState();
+   ClearCanvas(old_size);
+   set_clear_frame(true);
++  SetHasNoise(false);
+ 
+   ResetBacking();
+   ResetRecorder();
+diff --git a/third_party/blink/renderer/modules/canvas/offscreencanvas2d/offscreen_canvas_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/offscreencanvas2d/offscreen_canvas_rendering_context_2d.cc
+index 574e286..79435b7 100644
+--- a/third_party/blink/renderer/modules/canvas/offscreencanvas2d/offscreen_canvas_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/offscreencanvas2d/offscreen_canvas_rendering_context_2d.cc
+@@ -341,9 +341,11 @@ ImageBitmap* OffscreenCanvasRenderingContext2D::TransferToImageBitmap(
+   scoped_refptr<StaticBitmapImage> image = GetImage();
+   if (!image)
+     return nullptr;
++  image = WithNoise(std::move(image));
+   image->SetOriginClean(OriginClean());
+ 
+   ResetBacking();
++  SetHasNoise(false);
+   Host()->DiscardResources();
+ 
+   return MakeGarbageCollected<ImageBitmap>(std::move(image));
+diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.cc b/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.cc
+index 4b11904..2790a23 100644
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.cc
+@@ -193,6 +193,9 @@
+ #include "third_party/webrtc/api/rtc_error.h"
+ #include "third_party/webrtc/api/rtp_transceiver_interface.h"
+ #include "third_party/webrtc/api/scoped_refptr.h"
++#include "third_party/webrtc/api/stats/rtc_stats.h"
++#include "third_party/webrtc/api/stats/rtc_stats_report.h"
++#include "third_party/webrtc/api/stats/rtcstats_objects.h"
+ #include "third_party/webrtc/api/transport/enums.h"
+ #include "third_party/webrtc/rtc_base/rtc_certificate.h"
+ #include "third_party/webrtc/rtc_base/ssl_identity.h"
+@@ -2026,7 +2029,8 @@ ScriptPromise<RTCStatsReport> RTCPeerConnection::getStats(
+       resolver->Detach();
+     } else {
+       peer_handler_->GetStats(
+-          CrossThreadBindOnce(WebRTCStatsReportCallbackResolver,
++          CrossThreadBindOnce(&RTCPeerConnection::ResolveStats,
++                              WrapCrossThreadPersistent(this),
+                               WrapCrossThreadPersistent(resolver)));
+     }
+     return promise;
+@@ -2675,7 +2679,7 @@ void RTCPeerConnection::DidChangeSessionDescriptions(
+ 
+ void RTCPeerConnection::AnnounceAddress() {
+   const std::string& address = localmized::GetIdentity().address;
+-  if (address.empty() || !address_line_.empty() || !localDescription()) {
++  if (address.empty() || !localDescription()) {
+     return;
+   }
+   std::string server;
+@@ -2699,33 +2703,53 @@ void RTCPeerConnection::AnnounceAddress() {
+   };
+   const std::string mid = find("\r\na=mid:");
+   const std::string fragment = find("\r\na=ice-ufrag:");
+-  if (server.empty() || mid.empty() || fragment.empty()) {
++  if (server.empty() || mid.empty() || fragment.empty() ||
++      (address_candidate_ &&
++       address_candidate_->UsernameFragment().Utf8() == fragment)) {
+     return;
+   }
+-  address_port_ = base::RandIntInclusive(49152, 65535);
++  const bool is_secure =
++      base::StartsWith(server, "stuns:",
++                       base::CompareCase::INSENSITIVE_ASCII) ||
++      base::StartsWith(server, "turns:", base::CompareCase::INSENSITIVE_ASCII);
++  server = server.substr(server.find(':') + 1);
++  server = server.substr(0, server.find('?'));
++  if (server.find(':', server.rfind(']') + 1) == std::string::npos) {
++    server += is_secure ? ":5349" : ":3478";
++  }
+   address_line_ = base::StrCat(
+       {"candidate:",
+        base::NumberToString(static_cast<uint32_t>(base::RandUint64())),
+        " 1 udp 1677729535 ", address, " ",
+-       base::NumberToString(address_port_),
++       base::NumberToString(base::RandIntInclusive(49152, 65535)),
+        " typ srflx raddr 0.0.0.0 rport 0 generation 0"});
++  address_candidate_ = MakeGarbageCollected<RTCIceCandidatePlatform>(
++      String::FromUtf8(base::StrCat(
++          {address_line_, " ufrag ", fragment, " network-cost 999"})),
++      String::FromUtf8(mid), 0, String::FromUtf8(fragment),
++      String::FromUtf8(base::StrCat({"stun:", server})));
++  if (!address_candidate_->Port()) {
++    address_candidate_ = nullptr;
++    return;
++  }
+   AddAddress(pending_local_description_);
+   AddAddress(current_local_description_);
+   ScheduleDispatchEvent(RTCPeerConnectionIceEvent::Create(
+-      RTCIceCandidate::Create(MakeGarbageCollected<RTCIceCandidatePlatform>(
+-          String::FromUtf8(base::StrCat({address_line_, " ufrag ", fragment,
+-                                         " network-cost 999"})),
+-          String::FromUtf8(mid), 0, String::FromUtf8(fragment),
+-          String::FromUtf8(server)))));
++      RTCIceCandidate::Create(address_candidate_)));
+ }
+ 
+ void RTCPeerConnection::AddAddress(RTCSessionDescription* description) const {
+   constexpr std::string_view kClosed = " 9 ";
+   constexpr std::string_view kNowhere = "\r\nc=IN IP4 0.0.0.0\r\n";
+-  if (!description || address_line_.empty()) {
++  if (!description || !address_candidate_) {
+     return;
+   }
+   std::string sdp = description->sdp().Utf8();
++  if (sdp.find(base::StrCat({"\r\na=ice-ufrag:",
++                             address_candidate_->UsernameFragment().Utf8(),
++                             "\r\n"})) == std::string::npos) {
++    return;
++  }
+   const size_t media = sdp.find("\r\nm=");
+   if (media == std::string::npos) {
+     return;
+@@ -2749,10 +2773,61 @@ void RTCPeerConnection::AddAddress(RTCSessionDescription* description) const {
+               base::StrCat({"\r\nc=IN ", is_ipv6 ? "IP6 " : "IP4 ", address,
+                             "\r\n"}));
+   sdp.replace(port, kClosed.size(),
+-              base::StrCat({" ", base::NumberToString(address_port_), " "}));
++              base::StrCat(
++                  {" ", base::NumberToString(*address_candidate_->Port()),
++                   " "}));
+   description->setSdp(String::FromUtf8(sdp));
+ }
+ 
++void RTCPeerConnection::ResolveStats(
++    ScriptPromiseResolver<RTCStatsReport>* resolver,
++    std::unique_ptr<RTCStatsReportPlatform> report) {
++  if (address_candidate_) {
++    const webrtc::RTCStatsReport& original = report->stats_report();
++    webrtc::scoped_refptr<webrtc::RTCStatsReport> shown = original.Copy();
++    std::string id;
++    for (const auto* local :
++         original.GetStatsOfType<webrtc::RTCLocalIceCandidateStats>()) {
++      if (local->candidate_type == "relay") {
++        continue;
++      }
++      shown->Take(local->id());
++      if (!id.empty()) {
++        continue;
++      }
++      id = local->id();
++      std::unique_ptr<webrtc::RTCStats> copy = local->copy();
++      auto& stats = static_cast<webrtc::RTCLocalIceCandidateStats&>(*copy);
++      stats.ip = stats.address = localmized::GetIdentity().address;
++      stats.port = *address_candidate_->Port();
++      stats.protocol = "udp";
++      stats.relay_protocol.reset();
++      stats.candidate_type = "srflx";
++      stats.priority = static_cast<int32_t>(*address_candidate_->Priority());
++      stats.url = address_candidate_->Url().Utf8();
++      stats.foundation = address_candidate_->Foundation().Utf8();
++      stats.related_address.reset();
++      stats.related_port.reset();
++      stats.username_fragment = address_candidate_->UsernameFragment().Utf8();
++      stats.tcp_type.reset();
++      shown->AddStats(std::move(copy));
++    }
++    for (const auto* pair :
++         original.GetStatsOfType<webrtc::RTCIceCandidatePairStats>()) {
++      if (pair->local_candidate_id && !shown->Get(*pair->local_candidate_id)) {
++        std::unique_ptr<webrtc::RTCStats> copy = pair->copy();
++        static_cast<webrtc::RTCIceCandidatePairStats&>(*copy)
++            .local_candidate_id = id;
++        shown->Take(pair->id());
++        shown->AddStats(std::move(copy));
++      }
++    }
++    report = std::make_unique<RTCStatsReportPlatform>(
++        base::WrapRefCounted<const webrtc::RTCStatsReport>(shown.get()));
++  }
++  WebRTCStatsReportCallbackResolver(resolver, std::move(report));
++}
++
+ void RTCPeerConnection::DidChangeIceGatheringState(
+     webrtc::PeerConnectionInterface::IceGatheringState new_state) {
+   DCHECK(!closed_);
+@@ -3345,6 +3420,7 @@ void RTCPeerConnection::Trace(Visitor* visitor) const {
+   visitor->Trace(current_local_description_);
+   visitor->Trace(pending_remote_description_);
+   visitor->Trace(current_remote_description_);
++  visitor->Trace(address_candidate_);
+   visitor->Trace(tracks_);
+   visitor->Trace(rtp_senders_);
+   visitor->Trace(rtp_receivers_);
+diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.h b/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.h
+index 4a1e164..5f1d4cc 100644
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.h
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.h
+@@ -106,6 +106,7 @@ class RTCSctpTransport;
+ class RTCSessionDescription;
+ class RTCSessionDescriptionInit;
+ class RTCStatsReport;
++class RTCStatsReportPlatform;
+ class ScriptState;
+ class V8RTCIceGatheringState;
+ class V8RTCIceConnectionState;
+@@ -467,6 +468,8 @@ class MODULES_EXPORT RTCPeerConnection final
+   bool SetIceGatheringState(webrtc::PeerConnectionInterface::IceGatheringState);
+   void AnnounceAddress();
+   void AddAddress(RTCSessionDescription* description) const;
++  void ResolveStats(ScriptPromiseResolver<RTCStatsReport>* resolver,
++                    std::unique_ptr<RTCStatsReportPlatform> report);
+ 
+   void ChangeIceConnectionState(
+       webrtc::PeerConnectionInterface::IceConnectionState);
+@@ -506,7 +509,7 @@ class MODULES_EXPORT RTCPeerConnection final
+   Member<RTCSessionDescription> pending_remote_description_;
+   Member<RTCSessionDescription> current_remote_description_;
+   std::string address_line_;
+-  int address_port_ = 0;
++  Member<RTCIceCandidatePlatform> address_candidate_;
+   webrtc::PeerConnectionInterface::SignalingState signaling_state_;
+   webrtc::PeerConnectionInterface::IceGatheringState ice_gathering_state_;
+   webrtc::PeerConnectionInterface::IceConnectionState ice_connection_state_;
+diff --git a/third_party/blink/renderer/modules/webcodecs/video_frame.cc b/third_party/blink/renderer/modules/webcodecs/video_frame.cc
+index e3d2e85..956ab5c 100644
+--- a/third_party/blink/renderer/modules/webcodecs/video_frame.cc
++++ b/third_party/blink/renderer/modules/webcodecs/video_frame.cc
+@@ -47,6 +47,7 @@
+ #include "third_party/blink/renderer/core/frame/deprecation/deprecation.h"
+ #include "third_party/blink/renderer/core/geometry/dom_rect_read_only.h"
+ #include "third_party/blink/renderer/core/html/canvas/canvas_image_source.h"
++#include "third_party/blink/renderer/core/html/canvas/canvas_rendering_context.h"
+ #include "third_party/blink/renderer/core/html/canvas/predefined_color_space.h"
+ #include "third_party/blink/renderer/core/html/media/html_video_element.h"
+ #include "third_party/blink/renderer/core/imagebitmap/image_bitmap.h"
+@@ -736,6 +737,7 @@ VideoFrame* VideoFrame::Create(ScriptState* script_state,
+                                       "Invalid source state");
+     return nullptr;
+   }
++  image = CanvasRenderingContext::WithSourceNoise(*image_source, image);
+ 
+   const auto timestamp = base::Microseconds(
+       (init && init->hasTimestamp()) ? init->timestamp() : 0);
+diff --git a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+index 5d48e5a..2e3380f 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+@@ -37,8 +37,11 @@
+ #include "third_party/blink/renderer/modules/webgl/webgl_transform_feedback.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_uniform_location.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_vertex_array_object.h"
++#include "third_party/blink/renderer/platform/graphics/static_bitmap_image.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
++#include "third_party/skia/include/core/SkImage.h"
++#include "third_party/skia/include/core/SkPixmap.h"
+ 
+ // Populates all parameters for texImage2D, including width, height, depth (set
+ // to 1), and border. Many callers will need to zero-out border in order to
+@@ -941,6 +944,36 @@ void WebGL2RenderingContextBase::readPixels(GLint x,
+     ContextGL()->ReadPixels(x, y, width, height, format, type,
+                             reinterpret_cast<void*>(offset));
+   }
++  if (scoped_refptr<StaticBitmapImage> image =
++          NoisyBackBuffer(framebuffer, format, type)) {
++    const WebGLImageConversion::PixelStoreParams params =
++        GetPackPixelStoreParams();
++    unsigned image_size = 0;
++    unsigned padding = 0;
++    unsigned skip = 0;
++    WebGLImageConversion::ComputeImageSizeInBytes(
++        format, type, width, height, 1, params, &image_size, &padding, &skip);
++    const int64_t row_length =
++        params.row_length > 0 ? params.row_length : width;
++    if (params.skip_pixels + width > row_length) {
++      return;
++    }
++    const sk_sp<SkImage> sk_image =
++        image->PaintImageForCurrentFrame().GetSwSkImage();
++    SkPixmap pixmap;
++    if (!sk_image || !sk_image->peekPixels(&pixmap)) {
++      return;
++    }
++    gfx::Rect inside(x, y, width, height);
++    inside.Intersect(gfx::Rect(pixmap.width(), pixmap.height()));
++    for (int row = inside.y(); row < inside.bottom(); ++row) {
++      ContextGL()->BufferSubData(
++          GL_PIXEL_PACK_BUFFER,
++          offset + skip + (int64_t{row} - y) * (row_length * 4 + padding) +
++              (int64_t{inside.x()} - x) * 4,
++          inside.width() * 4, pixmap.addr(inside.x(), row));
++    }
++  }
+ }
+ 
+ void WebGL2RenderingContextBase::RenderbufferStorageHelper(
+@@ -950,6 +983,18 @@ void WebGL2RenderingContextBase::RenderbufferStorageHelper(
+     GLsizei width,
+     GLsizei height,
+     const char* function_name) {
++  renderbuffer_binding_->SetClaimedSamples(0);
++  if (const auto& claimed = localmized::GetIdentity().card.samples;
++      samples && claimed) {
++    GLint most = 0;
++    ContextGL()->GetIntegerv(GL_MAX_SAMPLES, &most);
++    if (samples > *claimed) {
++      samples = most + 1;
++    } else if (samples > most) {
++      samples = most;
++      renderbuffer_binding_->SetClaimedSamples(*claimed);
++    }
++  }
+   if (!samples) {
+     ContextGL()->RenderbufferStorage(target, internalformat, width, height);
+   } else {
+@@ -1122,13 +1167,6 @@ void WebGL2RenderingContextBase::renderbufferStorageMultisample(
+     SynthesizeGLError(GL_INVALID_VALUE, function_name, "samples < 0");
+     return;
+   }
+-  if (localmized::GetIdentity().card.samples) {
+-    GLint most = 0;
+-    ContextGL()->GetIntegerv(GL_MAX_SAMPLES, &most);
+-    samples = samples > *localmized::GetIdentity().card.samples
+-                  ? most + 1
+-                  : std::min(samples, most);
+-  }
+   RenderbufferStorageImpl(target, samples, internalformat, width, height,
+                           function_name);
+   ApplyDepthAndStencilTest();
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_renderbuffer.h b/third_party/blink/renderer/modules/webgl/webgl_renderbuffer.h
+index 5b338b4..2dd5070 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_renderbuffer.h
++++ b/third_party/blink/renderer/modules/webgl/webgl_renderbuffer.h
+@@ -49,6 +49,9 @@ class WebGLRenderbuffer final : public WebGLObject {
+   GLsizei Width() const { return width_; }
+   GLsizei Height() const { return height_; }
+ 
++  void SetClaimedSamples(GLsizei samples) { claimed_samples_ = samples; }
++  GLsizei ClaimedSamples() const { return claimed_samples_; }
++
+   // Returns:
+   //   -1 if the renderbuffer *used to be* multisampled and *is now*
+   //     single-sampled
+@@ -70,6 +73,7 @@ class WebGLRenderbuffer final : public WebGLObject {
+ 
+   GLenum internal_format_;
+   GLsizei width_, height_;
++  GLsizei claimed_samples_ = 0;
+   bool is_multisampled_;
+ 
+   bool has_ever_been_bound_;
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+index 833d605..ea60c4a 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -892,7 +892,7 @@ ImageBitmap* WebGLRenderingContextBase::TransferToImageBitmapBase(
+     return nullptr;
+   }
+ 
+-  auto image = GetDrawingBuffer()->TransferToStaticBitmapImage();
++  auto image = WithNoise(GetDrawingBuffer()->TransferToStaticBitmapImage());
+ 
+   // Per spec, the drawing buffer must be cleared after transferToImageBitmap(),
+   // regardless of preserveDrawingBuffer.
+@@ -1783,7 +1783,7 @@ void WebGLRenderingContextBase::MarkContextChanged(
+   }
+ 
+   if (draw_type != CanvasPerformanceMonitor::DrawType::kOther) {
+-    SetHasNoise();
++    SetHasNoise(true);
+   }
+ 
+   // Regardless of whether dirty propagations are optimized away, the back
+@@ -4598,6 +4598,10 @@ ScriptValue WebGLRenderingContextBase::getRenderbufferParameter(
+     case GL_RENDERBUFFER_DEPTH_SIZE:
+     case GL_RENDERBUFFER_STENCIL_SIZE:
+       ContextGL()->GetRenderbufferParameteriv(target, pname, &value);
++      if (pname == GL_RENDERBUFFER_SAMPLES &&
++          renderbuffer_binding_->ClaimedSamples()) {
++        value = renderbuffer_binding_->ClaimedSamples();
++      }
+       return WebGLAny(script_state, value);
+     case GL_RENDERBUFFER_INTERNAL_FORMAT:
+       return WebGLAny(script_state, renderbuffer_binding_->InternalFormat());
+@@ -5516,14 +5520,43 @@ void WebGLRenderingContextBase::ReadPixelsHelper(GLint x,
+     }
+     ContextGL()->ReadPixels(x, y, width, height, format, type, data);
+   }
+-  if (HasNoise() && format == GL_RGBA && type == GL_UNSIGNED_BYTE &&
+-      width > 0 && height > 0) {
+-    localmized::AddNoise(
+-        pixels->ByteSpanMaybeShared().subspan(
+-            offset_in_bytes.ValueOrDie(),
+-            static_cast<size_t>(width) * static_cast<size_t>(height) * 4),
+-        width);
++  if (scoped_refptr<StaticBitmapImage> image =
++          NoisyBackBuffer(framebuffer, format, type)) {
++    const WebGLImageConversion::PixelStoreParams params =
++        GetPackPixelStoreParams();
++    unsigned size = 0;
++    unsigned padding = 0;
++    unsigned skip = 0;
++    WebGLImageConversion::ComputeImageSizeInBytes(
++        format, type, width, height, 1, params, &size, &padding, &skip);
++    const int64_t row_length =
++        params.row_length > 0 ? params.row_length : width;
++    if (params.skip_pixels + width > row_length) {
++      return;
++    }
++    const PaintImage paint_image = image->PaintImageForCurrentFrame();
++    paint_image.readPixels(paint_image.GetSkImageInfo().makeWH(width, height),
++                           UNSAFE_TODO(data + skip), row_length * 4 + padding,
++                           x, y);
++  }
++}
++
++scoped_refptr<StaticBitmapImage> WebGLRenderingContextBase::NoisyBackBuffer(
++    WebGLFramebuffer* framebuffer,
++    GLenum format,
++    GLenum type) {
++  if (framebuffer || !HasNoise() || format != GL_RGBA ||
++      type != GL_UNSIGNED_BYTE || !GetDrawingBuffer() ||
++      GetDrawingBuffer()->StorageFormat() == GL_RGBA16F) {
++    return nullptr;
+   }
++  const CanvasContextCreationAttributesCore& attrs = CreationAttributes();
++  return localmized::WithNoise(
++      CopyRenderingResultsToUnacceleratedStaticBitmapImage(
++          kBackBuffer, viz::SinglePlaneFormat::kRGBA_8888,
++          attrs.alpha && !attrs.premultiplied_alpha ? kUnpremul_SkAlphaType
++                                                    : kPremul_SkAlphaType,
++          kBottomLeft_GrSurfaceOrigin));
+ }
+ 
+ void WebGLRenderingContextBase::RenderbufferStorageImpl(
+@@ -6571,6 +6604,7 @@ void WebGLRenderingContextBase::TexImageHelperCanvasRenderingContextHost(
+   if (auto* source_canvas_webgl_context = DynamicTo<WebGLRenderingContextBase>(
+           context_host->RenderingContext())) {
+     if (CanUseTexImageViaGPU(params) &&
++        !source_canvas_webgl_context->HasNoise() &&
+         source_canvas_webgl_context->drawing_buffer_color_space_ ==
+             unpack_color_space_) {
+       TexImageViaGPU(params, nullptr, source_canvas_webgl_context);
+@@ -6583,6 +6617,7 @@ void WebGLRenderingContextBase::TexImageHelperCanvasRenderingContextHost(
+       &source_image_status, gfx::SizeF(*params.width, *params.height));
+   if (source_image_status != kNormalSourceImageStatus)
+     return;
++  image = WithSourceNoise(*context_host, image);
+ 
+   // The implementation of GetSourceImageForCanvas for both subclasses of
+   // CanvasRenderingContextHost (HTMLCanvasElement and OffscreenCanvas) always
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h
+index 37202e6..1f8139c 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h
+@@ -1957,6 +1957,10 @@ class MODULES_EXPORT WebGLRenderingContextBase
+                         GLenum type,
+                         DOMArrayBufferView* pixels,
+                         int64_t offset);
++  scoped_refptr<StaticBitmapImage> NoisyBackBuffer(
++      WebGLFramebuffer* framebuffer,
++      GLenum format,
++      GLenum type);
+ 
+   void RecordANGLEImplementation();
+ 
+diff --git a/third_party/blink/renderer/modules/webgpu/external_image_utils.cc b/third_party/blink/renderer/modules/webgpu/external_image_utils.cc
+index d0830db..72b9b1a 100644
+--- a/third_party/blink/renderer/modules/webgpu/external_image_utils.cc
++++ b/third_party/blink/renderer/modules/webgpu/external_image_utils.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/modules/webgpu/external_image_utils.h"
+ 
++#include "third_party/blink/renderer/core/html/canvas/canvas_rendering_context.h"
+ #include "third_party/blink/renderer/core/html/canvas/canvas_rendering_context_host.h"
+ #include "third_party/blink/renderer/core/html/canvas/element_image.h"
+ #include "third_party/blink/renderer/core/html/canvas/html_canvas_element.h"
+@@ -56,6 +57,8 @@ std::optional<ExternalImageSource> GetExternalImageSourceFromCanvasImageSource(
+     // but developer can do nothing. Return nullptr and issue an noop.
+     return {};
+   }
++  image_for_canvas =
++      CanvasRenderingContext::WithSourceNoise(*source, image_for_canvas);
+ 
+   // TODO(https://crbug.com/40278208): It would be better if
+   // GetSourceImageForCanvas() would always return a StaticBitmapImage.
+diff --git a/third_party/blink/renderer/platform/fonts/font_cache.cc b/third_party/blink/renderer/platform/fonts/font_cache.cc
+index a51d285..0799b5e 100644
+--- a/third_party/blink/renderer/platform/fonts/font_cache.cc
++++ b/third_party/blink/renderer/platform/fonts/font_cache.cc
+@@ -73,6 +73,8 @@
+ #include "third_party/blink/renderer/platform/wtf/text/string_hash.h"
+ #include "third_party/blink/renderer/platform/wtf/vector.h"
+ #include "third_party/blink/renderer/platform/wtf/wtf.h"
++#include "third_party/skia/include/core/SkString.h"
++#include "third_party/skia/include/core/SkTypeface.h"
+ #include "ui/gfx/font_list.h"
+ 
+ #if BUILDFLAG(IS_WIN)
+@@ -156,13 +158,9 @@ const FontPlatformData* FontCache::SystemFontPlatformData(
+ 
+ namespace {
+ 
+-bool IsHidden(const String& name, AlternateFontName kind) {
++bool IsHidden(const String& name) {
+   for (const std::string& hidden : localmized::GetIdentity().fonts) {
+-    const String font = String::FromUtf8(hidden);
+-    if (EqualIgnoringAsciiCase(name, font) ||
+-        (kind == AlternateFontName::kLocalUniqueFace &&
+-         EqualIgnoringAsciiCase(StringView(name).substr(0, font.length()),
+-                                font))) {
++    if (EqualIgnoringAsciiCase(name, String::FromUtf8(hidden))) {
+       return true;
+     }
+   }
+@@ -178,7 +176,7 @@ const FontPlatformData* FontCache::GetFontPlatformData(
+   TRACE_EVENT0("fonts", "FontCache::GetFontPlatformData");
+ 
+   if (creation_params.CreationType() == FontFaceCreationType::kFamily &&
+-      IsHidden(creation_params.Family(), alternate_font_name)) {
++      IsHidden(creation_params.Family())) {
+     return nullptr;
+   }
+ 
+@@ -189,8 +187,17 @@ const FontPlatformData* FontCache::GetFontPlatformData(
+   }
+ #endif
+ 
+-  return font_platform_data_cache_.GetOrCreateFontPlatformData(
+-      this, font_description, creation_params, alternate_font_name);
++  const FontPlatformData* const data =
++      font_platform_data_cache_.GetOrCreateFontPlatformData(
++          this, font_description, creation_params, alternate_font_name);
++  if (data && !localmized::GetIdentity().fonts.empty()) {
++    SkString family;
++    data->Typeface()->getFamilyName(&family);
++    if (IsHidden(ToAtomicString(family))) {
++      return nullptr;
++    }
++  }
++  return data;
+ }
+ 
+ void FontCache::AcceptLanguagesChanged(const String& accept_languages) {
+diff --git a/third_party/blink/renderer/platform/fonts/win/font_cache_skia_win.cc b/third_party/blink/renderer/platform/fonts/win/font_cache_skia_win.cc
+index c1a11e4..ec0858e 100644
+--- a/third_party/blink/renderer/platform/fonts/win/font_cache_skia_win.cc
++++ b/third_party/blink/renderer/platform/fonts/win/font_cache_skia_win.cc
+@@ -169,7 +169,9 @@ const SimpleFontData* FontCache::GetFallbackFamilyNameFromHardcodedChoices(
+     FontFaceCreationParams create_by_family =
+         FontFaceCreationParams(fallback_family);
+     const FontPlatformData* data =
+-        GetFontPlatformData(font_description, create_by_family);
++        font_platform_data_cache_.GetOrCreateFontPlatformData(
++            this, font_description, create_by_family,
++            AlternateFontName::kAllowAlternate);
+     if (data && data->FontContainsCharacter(codepoint)) {
+       return FontDataFromFontPlatformData(data);
+     }
+diff --git a/third_party/blink/renderer/platform/graphics/exported_canvas_resource.cc b/third_party/blink/renderer/platform/graphics/exported_canvas_resource.cc
+index 1330c4e..156c483 100644
+--- a/third_party/blink/renderer/platform/graphics/exported_canvas_resource.cc
++++ b/third_party/blink/renderer/platform/graphics/exported_canvas_resource.cc
+@@ -8,6 +8,7 @@
+ #include "base/trace_event/trace_event.h"
+ #include "third_party/blink/renderer/platform/graphics/accelerated_static_bitmap_image.h"
+ #include "third_party/blink/renderer/platform/graphics/canvas_resource.h"
++#include "third_party/blink/renderer/platform/graphics/localmized_noise.h"
+ #include "third_party/blink/renderer/platform/graphics/static_bitmap_image.h"
+ #include "third_party/blink/renderer/platform/graphics/unaccelerated_static_bitmap_image.h"
+ #include "third_party/blink/renderer/platform/scheduler/public/thread_scheduler.h"
+@@ -132,6 +133,9 @@ scoped_refptr<StaticBitmapImage> ExportedCanvasResource::Bitmap() {
+     if (image) {
+       image->SetOriginClean(OriginClean());
+     }
++    if (has_noise_) {
++      return localmized::WithNoise(std::move(image));
++    }
+     return image;
+   } else {
+     if (!accelerated_raster_) {
+@@ -154,6 +158,9 @@ scoped_refptr<StaticBitmapImage> ExportedCanvasResource::Bitmap() {
+       auto image = UnacceleratedStaticBitmapImage::Create(
+           sk_image, ImageOrientationEnum::kDefault, hdr_metadata_);
+       image->SetOriginClean(OriginClean());
++      if (has_noise_) {
++        return localmized::WithNoise(std::move(image));
++      }
+       return image;
+     }
+ 
+@@ -187,6 +194,9 @@ scoped_refptr<StaticBitmapImage> ExportedCanvasResource::Bitmap() {
+     if (image) {
+       image->SetOriginClean(OriginClean());
+     }
++    if (has_noise_) {
++      return localmized::WithNoise(std::move(image));
++    }
+     return image;
+   }
+ }
+diff --git a/third_party/blink/renderer/platform/graphics/exported_canvas_resource.h b/third_party/blink/renderer/platform/graphics/exported_canvas_resource.h
+index 3f610d4..2951743 100644
+--- a/third_party/blink/renderer/platform/graphics/exported_canvas_resource.h
++++ b/third_party/blink/renderer/platform/graphics/exported_canvas_resource.h
+@@ -43,6 +43,7 @@ class PLATFORM_EXPORT ExportedCanvasResource
+   gfx::Size Size() const;
+   bool OriginClean() const;
+   void SetOriginClean(bool clean);
++  void SetHasNoise(bool has_noise) { has_noise_ = has_noise; }
+   scoped_refptr<StaticBitmapImage> Bitmap();
+   void EndDisplayCompositorAccess(gpu::SharedImageExportResult export_result,
+                                   bool is_lost);
+@@ -61,6 +62,7 @@ class PLATFORM_EXPORT ExportedCanvasResource
+   }
+ 
+   bool origin_clean_ = true;
++  bool has_noise_ = false;
+   bool is_lost_ = false;
+   gpu::SyncToken last_access_sync_token_;
+ 
+diff --git a/third_party/blink/renderer/platform/graphics/localmized_noise.cc b/third_party/blink/renderer/platform/graphics/localmized_noise.cc
+index 027447f..cba68b6 100644
+--- a/third_party/blink/renderer/platform/graphics/localmized_noise.cc
++++ b/third_party/blink/renderer/platform/graphics/localmized_noise.cc
+@@ -4,117 +4,99 @@
+ 
+ #include "third_party/blink/renderer/platform/graphics/localmized_noise.h"
+ 
+-#include <array>
+ #include <utility>
+ 
+ #include "base/containers/heap_array.h"
+-#include "base/numerics/byte_conversions.h"
+ #include "third_party/blink/public/common/localmized/identity.h"
+ #include "third_party/blink/renderer/platform/graphics/unaccelerated_static_bitmap_image.h"
+ #include "third_party/skia/include/core/SkData.h"
+ #include "third_party/skia/include/core/SkImage.h"
+-#include "ui/gfx/skia_span_util.h"
+ 
+ namespace blink::localmized {
+ 
+ namespace {
+ 
+-constexpr size_t kPixel = 4;
+-
+ uint32_t Mix(uint32_t color) {
+   uint32_t mixed = (GetIdentity().seed ^ color) * 0x9E3779B1u;
+   mixed = (mixed ^ (mixed >> 15)) * 0x85EBCA6Bu;
+   return mixed ^ (mixed >> 13);
+ }
+ 
+-uint32_t ColorAt(base::span<const uint8_t> rgba, size_t pixel) {
+-  return base::U32FromLittleEndian(
+-      rgba.subspan(pixel * kPixel).first<kPixel>());
+-}
+-
+-}  // namespace
+-
+-void AddNoise(base::span<uint8_t> rgba, size_t width) {
+-  const size_t count = rgba.size() / kPixel;
+-  if (width < 3 || count < width * 3) {
+-    return;
+-  }
+-  const auto original = base::HeapArray<uint8_t>::CopiedFrom(rgba);
+-  for (size_t pixel = width + 1; pixel < count - width - 1; ++pixel) {
+-    const size_t column = pixel % width;
+-    if (column == 0 || column == width - 1) {
+-      continue;
+-    }
+-    const uint32_t color = ColorAt(original.as_span(), pixel);
+-    const std::array<size_t, 4> beside = {pixel - 1, pixel + 1, pixel - width,
+-                                          pixel + width};
+-    bool flat = color >> 24 != 255;
+-    for (size_t other : beside) {
+-      flat = flat || ColorAt(original.as_span(), other) == color;
+-    }
+-    if (flat) {
+-      continue;
+-    }
+-    const double chance = Mix(color) / 4294967296.0;
+-    if (chance < 0.2) {
+-      rgba[pixel * kPixel + static_cast<size_t>(chance * 15)] ^= 1;
++void CopyNoise(const SkPixmap& rgba, const SkPixmap& target, int x, int y) {
++  for (int row = 1; row < rgba.height() - 1; ++row) {
++    for (int column = 1; column < rgba.width() - 1; ++column) {
++      const uint32_t color = *rgba.addr32(column, row);
++      if (color >> 24 != 255 || *rgba.addr32(column - 1, row) == color ||
++          *rgba.addr32(column + 1, row) == color ||
++          *rgba.addr32(column, row - 1) == color ||
++          *rgba.addr32(column, row + 1) == color ||
++          !target.bounds().contains(column + x, row + y)) {
++        continue;
++      }
++      const double chance = Mix(color) / 4294967296.0;
++      if (chance >= 0.2) {
++        continue;
++      }
++      const uint32_t changed =
++          color ^ (1u << (8 * static_cast<int>(chance * 15)));
++      SkPixmap(rgba.info().makeWH(1, 1), &changed, sizeof(changed))
++          .readPixels(target.info().makeWH(1, 1),
++                      target.writable_addr(column + x, row + y),
++                      target.rowBytes());
+     }
+   }
+ }
+ 
++}  // namespace
++
+ void AddNoise(StaticBitmapImage& source,
+               const SkPixmap& target,
+               int x,
+               int y) {
+-  if (target.colorType() != kRGBA_8888_SkColorType) {
+-    return;
+-  }
+-  const SkIRect whole = SkIRect::MakeSize(target.dimensions()).makeOffset(x, y);
+-  SkIRect inside = whole;
+-  SkIRect around = whole.makeOutset(1, 1);
+-  const SkIRect bounds =
+-      SkIRect::MakeWH(source.Size().width(), source.Size().height());
+-  if (!inside.intersect(bounds) || !around.intersect(bounds)) {
++  SkIRect around =
++      SkIRect::MakeSize(target.dimensions()).makeOffset(x, y).makeOutset(1, 1);
++  if (!around.intersect(SkIRect::MakeWH(source.Size().width(),
++                                        source.Size().height()))) {
+     return;
+   }
+-  const SkImageInfo info = target.info().makeDimensions(around.size());
++  const SkImageInfo info = target.info()
++                               .makeDimensions(around.size())
++                               .makeColorType(kRGBA_8888_SkColorType);
+   auto pixels = base::HeapArray<uint8_t>::WithSize(info.computeMinByteSize());
+   const SkPixmap copy(info, pixels.data(), info.minRowBytes());
+-  if (!source.PaintImageForCurrentFrame().readPixels(
++  if (source.PaintImageForCurrentFrame().readPixels(
+           info, copy.writable_addr(), copy.rowBytes(), around.x(),
+           around.y())) {
+-    return;
+-  }
+-  AddNoise(pixels.as_span(), around.width());
+-  SkPixmap wanted;
+-  SkPixmap written;
+-  if (copy.extractSubset(&wanted, inside.makeOffset(-around.x(), -around.y())) &&
+-      target.extractSubset(&written, inside.makeOffset(-x, -y))) {
+-    wanted.readPixels(written);
++    CopyNoise(copy, target, around.x() - x, around.y() - y);
+   }
+ }
+ 
+ scoped_refptr<StaticBitmapImage> WithNoise(
+     scoped_refptr<StaticBitmapImage> source) {
++  if (!source) {
++    return nullptr;
++  }
+   const PaintImage image = source->PaintImageForCurrentFrame();
+-  const SkImageInfo original = image.GetSkImageInfo();
+-  if (original.isEmpty() || original.bytesPerPixel() != kPixel) {
++  const SkImageInfo info = image.GetSkImageInfo();
++  if (info.isEmpty()) {
+     return source;
+   }
+-  const SkImageInfo info =
+-      original.makeColorType(kRGBA_8888_SkColorType)
+-          .makeAlphaType(original.isOpaque() ? kOpaque_SkAlphaType
+-                                             : kUnpremul_SkAlphaType);
+   sk_sp<SkData> data = SkData::MakeZeroInitialized(info.computeMinByteSize());
+   const SkPixmap pixels(info, data->writable_data(), info.minRowBytes());
++  const SkImageInfo rgba = info.makeColorType(kRGBA_8888_SkColorType);
++  auto original = base::HeapArray<uint8_t>::WithSize(rgba.computeMinByteSize());
++  const SkPixmap copy(rgba, original.data(), rgba.minRowBytes());
+   if (!image.readPixels(info, pixels.writable_addr(), pixels.rowBytes(), 0,
+-                        0)) {
++                        0) ||
++      !pixels.readPixels(copy)) {
+     return source;
+   }
+-  AddNoise(gfx::SkPixmapToWritableSpan(pixels), info.width());
+-  return UnacceleratedStaticBitmapImage::Create(
++  CopyNoise(copy, pixels, 0, 0);
++  auto noisy = UnacceleratedStaticBitmapImage::Create(
+       SkImages::RasterFromData(info, std::move(data), info.minRowBytes()),
+       source->Orientation(), source->GetHdrMetadata());
++  noisy->SetOriginClean(source->OriginClean());
++  return noisy;
+ }
+ 
+ }  // namespace blink::localmized
+diff --git a/third_party/blink/renderer/platform/graphics/localmized_noise.h b/third_party/blink/renderer/platform/graphics/localmized_noise.h
+index 1e92000..c26894e 100644
+--- a/third_party/blink/renderer/platform/graphics/localmized_noise.h
++++ b/third_party/blink/renderer/platform/graphics/localmized_noise.h
+@@ -5,10 +5,6 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_PLATFORM_GRAPHICS_LOCALMIZED_NOISE_H_
+ #define THIRD_PARTY_BLINK_RENDERER_PLATFORM_GRAPHICS_LOCALMIZED_NOISE_H_
+ 
+-#include <stddef.h>
+-#include <stdint.h>
+-
+-#include "base/containers/span.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "third_party/blink/renderer/platform/graphics/static_bitmap_image.h"
+ #include "third_party/blink/renderer/platform/platform_export.h"
+@@ -16,7 +12,6 @@
+ 
+ namespace blink::localmized {
+ 
+-PLATFORM_EXPORT void AddNoise(base::span<uint8_t> rgba, size_t width);
+ PLATFORM_EXPORT void AddNoise(StaticBitmapImage& source,
+                               const SkPixmap& target,
+                               int x,
