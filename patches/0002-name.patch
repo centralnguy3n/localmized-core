@@ -1,0 +1,120 @@
+diff --git a/chrome/browser/ui/views/location_bar/location_icon_view.cc b/chrome/browser/ui/views/location_bar/location_icon_view.cc
+--- a/chrome/browser/ui/views/location_bar/location_icon_view.cc
++++ b/chrome/browser/ui/views/location_bar/location_icon_view.cc
+@@ -4,8 +4,11 @@
+ 
+ #include "chrome/browser/ui/views/location_bar/location_icon_view.h"
+ 
++#include "base/command_line.h"
+ #include "base/functional/bind.h"
+ #include "base/metrics/histogram_functions.h"
++#include "base/strings/strcat.h"
++#include "base/strings/utf_string_conversions.h"
+ #include "base/time/time.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/branding_buildflags.h"
+@@ -22,6 +25,7 @@
+ #include "chrome/browser/ui/views/location_bar/location_bar_util.h"
+ #include "chrome/browser/ui/views/location_bar/location_icon_state_helper.h"
+ #include "chrome/browser/ui/views/page_info/page_info_bubble_view.h"
++#include "chrome/common/chrome_switches.h"
+ #include "chrome/grit/browser_resources.h"
+ #include "components/omnibox/browser/location_bar_model.h"
+ #include "components/omnibox/browser/vector_icons.h"
+@@ -55,6 +59,16 @@
+ using content::WebContents;
+ using security_state::SecurityLevel;
+ 
++namespace {
++
++std::u16string GetWindowName() {
++  return base::UTF8ToUTF16(
++      base::CommandLine::ForCurrentProcess()->GetSwitchValueUTF8(
++          switches::kWindowName));
++}
++
++}  // namespace
++
+ std::optional<ui::ColorId>
+ LocationIconView::Delegate::GetLocationIconBackgroundColorOverride() const {
+   return std::nullopt;
+@@ -94,7 +108,7 @@
+ }
+ 
+ SkColor LocationIconView::GetForegroundColor() const {
+-  const std::u16string& display_text = GetText();
++  const std::u16string& display_text = GetChipText();
+   const bool is_text_dangerous =
+       display_text == l10n_util::GetStringUTF16(IDS_DANGEROUS_VERBOSE_STATE);
+ 
+@@ -177,7 +191,7 @@
+ int LocationIconView::GetMinimumLabelTextWidth() const {
+   int width = 0;
+ 
+-  std::u16string text = GetText();
++  std::u16string text = GetChipText();
+   if (text == label()->GetText()) {
+     // Optimize this common case by not creating a new label.
+     // GetPreferredSize is not dependent on the label's current
+@@ -193,6 +207,10 @@
+ }
+ 
+ bool LocationIconView::GetShowText() const {
++  return !GetWindowName().empty() || GetShowChipText();
++}
++
++bool LocationIconView::GetShowChipText() const {
+   return location_bar::ShouldShowSecurityChipText(
+       delegate_->GetLocationBarModel(), delegate_->GetWebContents(),
+       delegate_->IsEditingOrEmpty());
+@@ -245,6 +263,15 @@
+ }
+ 
+ std::u16string LocationIconView::GetText() const {
++  const std::u16string name = GetWindowName();
++  if (name.empty()) {
++    return GetChipText();
++  }
++  const std::u16string chip = GetShowChipText() ? GetChipText() : u"";
++  return chip.empty() ? name : base::StrCat({chip, u"|", name});
++}
++
++std::u16string LocationIconView::GetChipText() const {
+   return location_bar::GetSecurityChipText(delegate_->GetLocationBarModel(),
+                                            delegate_->GetWebContents(),
+                                            delegate_->IsEditingOrEmpty());
+@@ -335,7 +362,7 @@
+ 
+ void LocationIconView::UpdateBackground() {
+   CHECK(GetColorProvider());
+-  const std::u16string& display_text = GetText();
++  const std::u16string& display_text = GetChipText();
+   const bool is_text_dangerous =
+       display_text == l10n_util::GetStringUTF16(IDS_DANGEROUS_VERBOSE_STATE);
+ 
+@@ -383,7 +410,12 @@
+ 
+   bool is_editing_or_empty = delegate_->IsEditingOrEmpty();
+   // The tooltip should be shown if we are not editing or empty.
+-  SetTooltipText(location_bar::GetSecurityChipTooltipText(is_editing_or_empty));
++  const std::u16string name = GetWindowName();
++  const std::u16string tooltip =
++      location_bar::GetSecurityChipTooltipText(is_editing_or_empty);
++  SetTooltipText(name.empty() || tooltip.empty()
++                     ? base::StrCat({name, tooltip})
++                     : base::StrCat({name, u"\n", tooltip}));
+ 
+   // We should only enable/disable the InkDrop if the editing state has changed,
+   // as the drop gets recreated when views::InkDrop::Get(this)->SetMode() is
+diff --git a/chrome/browser/ui/views/location_bar/location_icon_view.h b/chrome/browser/ui/views/location_bar/location_icon_view.h
+--- a/chrome/browser/ui/views/location_bar/location_icon_view.h
++++ b/chrome/browser/ui/views/location_bar/location_icon_view.h
+@@ -112,6 +112,8 @@
+   // - For chrome:// URLs, returns the short product name (e.g. Chrome).
+   // - For file:// URLs, returns the text "File".
+   std::u16string GetText() const;
++  std::u16string GetChipText() const;
++  bool GetShowChipText() const;
+ 
+   // Determines whether or not text should be shown (e.g Insecure/Secure).
+   // Always returns false if the text is empty or currently being edited.
