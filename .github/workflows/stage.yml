@@ -1,0 +1,66 @@
+name: stage
+on:
+  workflow_call:
+    inputs:
+      resume:
+        type: boolean
+        required: true
+      state:
+        type: string
+        required: true
+    outputs:
+      finished:
+        value: ${{ jobs.stage.outputs.finished }}
+
+permissions:
+  contents: read
+
+jobs:
+  stage:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 358
+    outputs:
+      finished: ${{ steps.build.outputs.finished }}
+    steps:
+      - name: Note the start
+        shell: bash
+        run: |
+          echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
+          git config --system core.autocrlf false
+          git config --system core.filemode false
+          git config --system core.longpaths true
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install Windows SDK 10.0.28000.0
+        shell: pwsh
+        run: |
+          $kit = 'C:\Program Files (x86)\Windows Kits\10'
+          if (-not (Test-Path "$kit\Include\10.0.28000.0\um")) {
+            $setup = "$env:RUNNER_TEMP\winsdksetup.exe"
+            Invoke-WebRequest 'https://download.microsoft.com/download/38ab8f6d-3676-4860-ae84-3361308b9d7f/KIT_BUNDLE_WINDOWSSDK_MEDIACREATION/winsdksetup.exe' -OutFile $setup
+            $signed = Get-AuthenticodeSignature $setup
+            if ($signed.Status -ne 'Valid' -or $signed.SignerCertificate.Subject -notlike '*O=Microsoft Corporation*') { throw 'The SDK installer is not signed by Microsoft.' }
+            $list = '/features OptionId.DesktopCPPx64 OptionId.DesktopCPPx86 OptionId.DesktopCPPArm64 OptionId.WindowsDesktopDebuggers OptionId.UWPCPP OptionId.SigningTools /q /norestart /ceip off'
+            $code = (Start-Process $setup -ArgumentList $list -PassThru -Wait).ExitCode
+            if ($code -ne 0) { throw "The SDK installer ended with code $code." }
+          }
+          if (-not (Test-Path "$kit\Include\10.0.28000.0\um")) { throw 'Windows SDK 10.0.28000.0 is missing.' }
+          if (-not (Test-Path "$kit\Debuggers\x64\dbghelp.dll")) { throw 'The debugging tools are missing.' }
+      - if: inputs.resume
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.state }}
+          path: C:\
+      - id: build
+        shell: pwsh
+        run: python tools/core.py --minutes 285
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.state }}
+          path: C:\state.zip
+          compression-level: 0
+          retention-days: ${{ steps.build.outputs.finished == 'true' && 60 || 5 }}
+          overwrite: true
+          if-no-files-found: error
