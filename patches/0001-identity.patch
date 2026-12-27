@@ -76,10 +76,10 @@ new file mode 100644
 +  card.renderer = ReadText(values, "renderer");
 +  card.maker = ReadText(values, "maker");
 +  card.generation = ReadText(values, "generation");
-+  card.vectors = values.FindInt("vectors").value();
-+  card.samples = values.FindInt("samples").value();
-+  card.smallest_group = values.FindInt("smallest_group").value();
-+  card.largest_group = values.FindInt("largest_group").value();
++  card.vectors = values.FindInt("vectors");
++  card.samples = values.FindInt("samples");
++  card.smallest_group = values.FindInt("smallest_group");
++  card.largest_group = values.FindInt("largest_group");
 +  card.lacking = ReadNames(values, "lacking");
 +  return card;
 +}
@@ -145,7 +145,7 @@ diff --git a/third_party/blink/public/common/localmized/identity.h b/third_party
 new file mode 100644
 --- /dev/null
 +++ b/third_party/blink/public/common/localmized/identity.h
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,58 @@
 +// Copyright 2026 LocalMized
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -155,6 +155,7 @@ new file mode 100644
 +
 +#include <stdint.h>
 +
++#include <optional>
 +#include <string>
 +#include <string_view>
 +#include <vector>
@@ -175,10 +176,10 @@ new file mode 100644
 +  std::string renderer;
 +  std::string maker;
 +  std::string generation;
-+  int vectors = 0;
-+  int samples = 0;
-+  uint32_t smallest_group = 0;
-+  uint32_t largest_group = 0;
++  std::optional<int> vectors;
++  std::optional<int> samples;
++  std::optional<int> smallest_group;
++  std::optional<int> largest_group;
 +  std::vector<std::string> lacking;
 +};
 +
@@ -222,30 +223,29 @@ diff --git a/third_party/blink/renderer/core/html/canvas/canvas_rendering_contex
  #include "third_party/blink/renderer/platform/graphics/paint/paint_canvas.h"
  #include "third_party/blink/renderer/platform/graphics/paint/paint_record_builder.h"
  #include "third_party/blink/renderer/platform/graphics/unaccelerated_static_bitmap_image.h"
-@@ -356,6 +358,15 @@
+@@ -356,6 +358,16 @@
        drawable_paint_record->paint_state.animated_image_frame_index_map);
  }
  
++bool CanvasRenderingContext::HasNoise() const {
++  const localmized::Identity& identity = localmized::GetIdentity();
++  return has_noise_ && (IsWebGL() ? identity.webgl_image : identity.canvas);
++}
++
 +scoped_refptr<StaticBitmapImage> CanvasRenderingContext::WithNoise(
 +    scoped_refptr<StaticBitmapImage> image) const {
-+  const localmized::Identity& identity = localmized::GetIdentity();
-+  if (!has_noise_ || !(IsWebGL() ? identity.webgl_image : identity.canvas)) {
-+    return image;
-+  }
-+  return localmized::WithNoise(std::move(image));
++  return HasNoise() ? localmized::WithNoise(std::move(image)) : image;
 +}
 +
  void CanvasRenderingContext::DidDraw(
      const gfx::Rect& dirty_rect,
      CanvasPerformanceMonitor::DrawType draw_type) {
-@@ -363,6 +374,10 @@
+@@ -363,6 +375,8 @@
    host->DidDraw(dirty_rect);
  
    did_draw_text_ |= (draw_type == CanvasPerformanceMonitor::DrawType::kText);
 +  has_noise_ |= draw_type == CanvasPerformanceMonitor::DrawType::kText ||
-+                draw_type == CanvasPerformanceMonitor::DrawType::kPath ||
-+                draw_type == CanvasPerformanceMonitor::DrawType::kDrawArrays ||
-+                draw_type == CanvasPerformanceMonitor::DrawType::kDrawElements;
++                draw_type == CanvasPerformanceMonitor::DrawType::kPath;
  
    auto& monitor = GetCanvasPerformanceMonitor();
    monitor.DidDraw(draw_type);
@@ -256,7 +256,7 @@ diff --git a/third_party/blink/renderer/core/html/canvas/canvas_rendering_contex
    }
    void DidDraw(const gfx::Rect& dirty_rect, CanvasPerformanceMonitor::DrawType);
  
-+  bool HasNoise() const { return has_noise_; }
++  bool HasNoise() const;
 +  void SetHasNoise() { has_noise_ = true; }
 +  scoped_refptr<StaticBitmapImage> WithNoise(
 +      scoped_refptr<StaticBitmapImage> image) const;
@@ -331,15 +331,7 @@ diff --git a/third_party/blink/renderer/modules/battery/battery_manager.cc b/thi
 diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
 --- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
 +++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
-@@ -55,6 +55,7 @@
- #include "skia/ext/legacy_display_globals.h"
- #include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
- #include "third_party/blink/public/common/features.h"
-+#include "third_party/blink/public/common/localmized/identity.h"
- #include "third_party/blink/public/common/metrics/document_update_reason.h"
- #include "third_party/blink/public/mojom/devtools/console_message.mojom-blink-forward.h"
- #include "third_party/blink/renderer/bindings/core/v8/v8_canvas_text_align.h"
-@@ -117,6 +118,7 @@
+@@ -117,6 +117,7 @@
  #include "third_party/blink/renderer/platform/graphics/gpu/webgpu_mailbox_texture.h"
  #include "third_party/blink/renderer/platform/graphics/image.h"
  #include "third_party/blink/renderer/platform/graphics/image_data_buffer.h"
@@ -347,12 +339,11 @@ diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_c
  #include "third_party/blink/renderer/platform/graphics/memory_managed_paint_canvas.h"
  #include "third_party/blink/renderer/platform/graphics/paint/float_clip_rect.h"
  #include "third_party/blink/renderer/platform/graphics/paint/paint_image.h"
-@@ -1517,6 +1519,10 @@
+@@ -1517,6 +1518,9 @@
            snapshot->PaintImageForCurrentFrame().GetSkImageInfo().bounds();
        DCHECK(!bounds.intersect(SkIRect::MakeXYWH(sx, sy, sw, sh)));
      }
-+    if (localmized::GetIdentity().canvas &&
-+        GetCanvasRenderingContextHost()->RenderingContext()->HasNoise()) {
++    if (GetCanvasRenderingContextHost()->RenderingContext()->HasNoise()) {
 +      localmized::AddNoise(*snapshot, image_data_pixmap, sx, sy);
 +    }
    }
@@ -542,10 +533,10 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_b
        auto values = base::HeapArray<GLint>::WithSize(length);
        ContextGL()->GetInternalformativ(target, internalformat, GL_SAMPLES,
                                         length, values.data());
-+      if (localmized::GetIdentity().has_card) {
-+        const GLint most = localmized::GetIdentity().card.samples;
++      if (localmized::GetIdentity().card.samples) {
++        const GLint most = *localmized::GetIdentity().card.samples;
 +        Vector<GLint> counts;
-+        if (values[0] < most) {
++        if (values[0] == 8 && most > 8) {
 +          counts.push_back(most);
 +        }
 +        for (GLint count : values) {
@@ -563,10 +554,10 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_b
      SynthesizeGLError(GL_INVALID_VALUE, function_name, "samples < 0");
      return;
 +  }
-+  if (localmized::GetIdentity().has_card) {
++  if (localmized::GetIdentity().card.samples) {
 +    GLint most = 0;
 +    ContextGL()->GetIntegerv(GL_MAX_SAMPLES, &most);
-+    samples = samples > localmized::GetIdentity().card.samples
++    samples = samples > *localmized::GetIdentity().card.samples
 +                  ? most + 1
 +                  : std::min(samples, most);
    }
@@ -591,7 +582,18 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
  #include "third_party/blink/renderer/platform/graphics/paint/paint_canvas.h"
  #include "third_party/blink/renderer/platform/graphics/paint/paint_record_builder.h"
  #include "third_party/blink/renderer/platform/graphics/skia/sk_image_info_hash.h"
-@@ -4356,7 +4358,10 @@
+@@ -1778,6 +1780,10 @@
+   if (framebuffer_binding_) {
+     framebuffer_binding_->SetContentsChanged(true);
+     return;
++  }
++
++  if (draw_type != CanvasPerformanceMonitor::DrawType::kOther) {
++    SetHasNoise();
+   }
+ 
+   // Regardless of whether dirty propagations are optimized away, the back
+@@ -4356,7 +4362,10 @@
      case WebGLDebugRendererInfo::kUnmaskedRendererWebgl:
        if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
          return WebGLAny(script_state,
@@ -603,7 +605,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
        }
        SynthesizeGLError(
            GL_INVALID_ENUM, "getParameter",
-@@ -4365,7 +4370,10 @@
+@@ -4365,7 +4374,10 @@
      case WebGLDebugRendererInfo::kUnmaskedVendorWebgl:
        if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
          return WebGLAny(script_state,
@@ -615,13 +617,12 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
        }
        SynthesizeGLError(
            GL_INVALID_ENUM, "getParameter",
-@@ -5504,6 +5512,15 @@
+@@ -5504,6 +5516,14 @@
      }
      ContextGL()->ReadPixels(x, y, width, height, format, type, data);
    }
-+  if (localmized::GetIdentity().webgl_image && HasNoise() &&
-+      format == GL_RGBA && type == GL_UNSIGNED_BYTE && width > 0 &&
-+      height > 0) {
++  if (HasNoise() && format == GL_RGBA && type == GL_UNSIGNED_BYTE &&
++      width > 0 && height > 0) {
 +    localmized::AddNoise(
 +        pixels->ByteSpanMaybeShared().subspan(
 +            offset_in_bytes.ValueOrDie(),
@@ -631,7 +632,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
  }
  
  void WebGLRenderingContextBase::RenderbufferStorageImpl(
-@@ -8123,6 +8140,22 @@
+@@ -8123,6 +8143,22 @@
    GLint value = 0;
    if (!isContextLost()) {
      ContextGL()->GetIntegerv(pname, &value);
@@ -639,13 +640,13 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
 +      const localmized::Card& card = localmized::GetIdentity().card;
 +      switch (pname) {
 +        case GL_MAX_VERTEX_UNIFORM_VECTORS:
-+          value = card.vectors;
++          value = card.vectors.value_or(value);
 +          break;
 +        case GL_MAX_VERTEX_UNIFORM_COMPONENTS:
-+          value = card.vectors * 4;
++          value = card.vectors ? *card.vectors * 4 : value;
 +          break;
 +        case GL_MAX_SAMPLES:
-+          value = card.samples;
++          value = card.samples.value_or(value);
 +          break;
 +        default:
 +          break;
@@ -654,7 +655,7 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
      switch (pname) {
        case GL_IMPLEMENTATION_COLOR_READ_FORMAT:
        case GL_IMPLEMENTATION_COLOR_READ_TYPE:
-@@ -8143,8 +8176,13 @@
+@@ -8143,8 +8179,13 @@
      ScriptState* script_state,
      GLenum pname) {
    GLint64 value = 0;
@@ -662,8 +663,8 @@ diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_ba
 +  if (!isContextLost()) {
      ContextGL()->GetInteger64v(pname, &value);
 +    if (pname == GL_MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS &&
-+        localmized::GetIdentity().has_card) {
-+      value = localmized::GetIdentity().card.vectors * 4 + 196608;
++        localmized::GetIdentity().card.vectors) {
++      value = *localmized::GetIdentity().card.vectors * 4 + 196608;
 +    }
 +  }
    return WebGLAny(script_state, value);
@@ -701,8 +702,8 @@ diff --git a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc b/third_pa
 +    const localmized::Card& card = localmized::GetIdentity().card;
 +    vendor_ = String::FromUtf8(card.maker);
 +    architecture_ = String::FromUtf8(card.generation);
-+    subgroup_min_size_ = card.smallest_group;
-+    subgroup_max_size_ = card.largest_group;
++    subgroup_min_size_ = card.smallest_group.value_or(subgroup_min_size_);
++    subgroup_max_size_ = card.largest_group.value_or(subgroup_max_size_);
 +  }
    power_preference_ = powerProperties.powerPreference;
  
