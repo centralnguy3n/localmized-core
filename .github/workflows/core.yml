@@ -13,9 +13,6 @@ permissions:
   actions: read
   contents: read
 
-concurrency:
-  group: core
-
 jobs:
   stage-1:
     uses: ./.github/workflows/stage.yml
