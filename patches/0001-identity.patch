@@ -1,0 +1,925 @@
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -206,6 +206,7 @@
+ #include "storage/browser/quota/quota_manager.h"
+ #include "third_party/blink/public/common/associated_interfaces/associated_interface_registry.h"
+ #include "third_party/blink/public/common/features.h"
++#include "third_party/blink/public/common/localmized/identity.h"
+ #include "third_party/blink/public/common/page/launching_process_state.h"
+ #include "third_party/blink/public/common/storage_key/storage_key.h"
+ #include "third_party/blink/public/common/switches.h"
+@@ -3934,6 +3935,7 @@
+   // Propagate the following switches to the renderer command line (along
+   // with any associated values) if present in the browser command line.
+   static const char* const kSwitchNames[] = {
++      blink::localmized::kIdentitySwitch,
+       switches::kDisableInProcessStackTraces,
+       sandbox::policy::switches::kDisableLandlockSandbox,
+       sandbox::policy::switches::kDisableSeccompFilterSandbox,
+diff --git a/third_party/blink/common/BUILD.gn b/third_party/blink/common/BUILD.gn
+--- a/third_party/blink/common/BUILD.gn
++++ b/third_party/blink/common/BUILD.gn
+@@ -153,6 +153,7 @@
+     "device_memory/approximated_device_memory.cc",
+     "dom_storage/session_storage_namespace_id.cc",
+     "features.cc",
++    "localmized/identity.cc",
+     "fenced_frame/fenced_frame_utils.cc",
+     "fenced_frame/redacted_fenced_frame_config.cc",
+     "fenced_frame/redacted_fenced_frame_config_mojom_traits.cc",
+diff --git a/third_party/blink/common/localmized/identity.cc b/third_party/blink/common/localmized/identity.cc
+new file mode 100644
+--- /dev/null
++++ b/third_party/blink/common/localmized/identity.cc
+@@ -0,0 +1,97 @@
++// Copyright 2026 LocalMized
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "third_party/blink/public/common/localmized/identity.h"
++
++#include <algorithm>
++#include <optional>
++
++#include "base/base64.h"
++#include "base/check.h"
++#include "base/command_line.h"
++#include "base/json/json_reader.h"
++#include "base/no_destructor.h"
++#include "base/values.h"
++
++namespace blink::localmized {
++
++namespace {
++
++std::vector<std::string> ReadNames(const base::DictValue& values,
++                                   std::string_view key) {
++  std::vector<std::string> names;
++  const base::ListValue* list = values.FindList(key);
++  CHECK(list);
++  for (const base::Value& name : *list) {
++    names.push_back(name.GetString());
++  }
++  return names;
++}
++
++std::string ReadText(const base::DictValue& values, std::string_view key) {
++  const std::string* text = values.FindString(key);
++  CHECK(text);
++  return *text;
++}
++
++Card ReadCard(const base::DictValue& values) {
++  Card card;
++  card.vendor = ReadText(values, "vendor");
++  card.renderer = ReadText(values, "renderer");
++  card.maker = ReadText(values, "maker");
++  card.generation = ReadText(values, "generation");
++  card.vectors = values.FindInt("vectors").value();
++  card.samples = values.FindInt("samples").value();
++  card.smallest_group = values.FindInt("smallest_group").value();
++  card.largest_group = values.FindInt("largest_group").value();
++  card.lacking = ReadNames(values, "lacking");
++  return card;
++}
++
++Identity ReadIdentity() {
++  Identity identity;
++  const base::CommandLine& line = *base::CommandLine::ForCurrentProcess();
++  if (!line.HasSwitch(kIdentitySwitch)) {
++    return identity;
++  }
++  std::string text;
++  CHECK(base::Base64Decode(line.GetSwitchValueASCII(kIdentitySwitch), &text));
++  const std::optional<base::DictValue> values =
++      base::JSONReader::ReadDict(text, base::JSON_PARSE_RFC);
++  CHECK(values);
++  identity.seed = static_cast<uint32_t>(values->FindDouble("seed").value());
++  identity.canvas = values->FindBool("canvas").value();
++  identity.webgl_image = values->FindBool("webgl_image").value();
++  identity.battery = values->FindBool("battery").value();
++  identity.fonts = ReadNames(*values, "fonts");
++  identity.address = ReadText(*values, "address");
++  if (const base::DictValue* card = values->FindDict("card")) {
++    identity.has_card = true;
++    identity.card = ReadCard(*card);
++  }
++  return identity;
++}
++
++}  // namespace
++
++Card::Card() = default;
++Card::Card(const Card&) = default;
++Card& Card::operator=(const Card&) = default;
++Card::~Card() = default;
++
++Identity::Identity() = default;
++Identity::Identity(const Identity&) = default;
++Identity::~Identity() = default;
++
++const Identity& GetIdentity() {
++  static const base::NoDestructor<Identity> identity(ReadIdentity());
++  return *identity;
++}
++
++bool Lacks(std::string_view feature) {
++  const std::vector<std::string>& lacking = GetIdentity().card.lacking;
++  return std::ranges::find(lacking, feature) != lacking.end();
++}
++
++}  // namespace blink::localmized
+diff --git a/third_party/blink/public/common/BUILD.gn b/third_party/blink/public/common/BUILD.gn
+--- a/third_party/blink/public/common/BUILD.gn
++++ b/third_party/blink/public/common/BUILD.gn
+@@ -145,6 +145,7 @@
+     "dom/dom_node_id.h",
+     "dom_storage/session_storage_namespace_id.h",
+     "features.h",
++    "localmized/identity.h",
+     "fenced_frame/fenced_frame_utils.h",
+     "fenced_frame/redacted_fenced_frame_config.h",
+     "fenced_frame/redacted_fenced_frame_config_mojom_traits.h",
+diff --git a/third_party/blink/public/common/localmized/identity.h b/third_party/blink/public/common/localmized/identity.h
+new file mode 100644
+--- /dev/null
++++ b/third_party/blink/public/common/localmized/identity.h
+@@ -0,0 +1,57 @@
++// Copyright 2026 LocalMized
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef THIRD_PARTY_BLINK_PUBLIC_COMMON_LOCALMIZED_IDENTITY_H_
++#define THIRD_PARTY_BLINK_PUBLIC_COMMON_LOCALMIZED_IDENTITY_H_
++
++#include <stdint.h>
++
++#include <string>
++#include <string_view>
++#include <vector>
++
++#include "third_party/blink/public/common/common_export.h"
++
++namespace blink::localmized {
++
++inline constexpr char kIdentitySwitch[] = "localmized-identity";
++
++struct BLINK_COMMON_EXPORT Card {
++  Card();
++  Card(const Card&);
++  Card& operator=(const Card&);
++  ~Card();
++
++  std::string vendor;
++  std::string renderer;
++  std::string maker;
++  std::string generation;
++  int vectors = 0;
++  int samples = 0;
++  uint32_t smallest_group = 0;
++  uint32_t largest_group = 0;
++  std::vector<std::string> lacking;
++};
++
++struct BLINK_COMMON_EXPORT Identity {
++  Identity();
++  Identity(const Identity&);
++  ~Identity();
++
++  uint32_t seed = 0;
++  bool canvas = false;
++  bool webgl_image = false;
++  bool battery = false;
++  bool has_card = false;
++  Card card;
++  std::vector<std::string> fonts;
++  std::string address;
++};
++
++BLINK_COMMON_EXPORT const Identity& GetIdentity();
++BLINK_COMMON_EXPORT bool Lacks(std::string_view feature);
++
++}  // namespace blink::localmized
++
++#endif  // THIRD_PARTY_BLINK_PUBLIC_COMMON_LOCALMIZED_IDENTITY_H_
+diff --git a/third_party/blink/renderer/core/html/canvas/canvas_rendering_context.cc b/third_party/blink/renderer/core/html/canvas/canvas_rendering_context.cc
+--- a/third_party/blink/renderer/core/html/canvas/canvas_rendering_context.cc
++++ b/third_party/blink/renderer/core/html/canvas/canvas_rendering_context.cc
+@@ -29,6 +29,7 @@
+ #include "base/strings/stringprintf.h"
+ #include "services/metrics/public/cpp/ukm_builders.h"
+ #include "third_party/blink/public/common/features.h"
++#include "third_party/blink/public/common/localmized/identity.h"
+ #include "third_party/blink/public/platform/platform.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_union_element_elementimage.h"
+ #include "third_party/blink/renderer/core/animation_frame/worker_animation_frame_provider.h"
+@@ -48,6 +49,7 @@
+ #include "third_party/blink/renderer/core/workers/worker_global_scope.h"
+ #include "third_party/blink/renderer/platform/graphics/accelerated_static_bitmap_image.h"
+ #include "third_party/blink/renderer/platform/graphics/gpu/shared_gpu_context.h"
++#include "third_party/blink/renderer/platform/graphics/localmized_noise.h"
+ #include "third_party/blink/renderer/platform/graphics/paint/paint_canvas.h"
+ #include "third_party/blink/renderer/platform/graphics/paint/paint_record_builder.h"
+ #include "third_party/blink/renderer/platform/graphics/unaccelerated_static_bitmap_image.h"
+@@ -356,6 +358,15 @@
+       drawable_paint_record->paint_state.animated_image_frame_index_map);
+ }
+ 
++scoped_refptr<StaticBitmapImage> CanvasRenderingContext::WithNoise(
++    scoped_refptr<StaticBitmapImage> image) const {
++  const localmized::Identity& identity = localmized::GetIdentity();
++  if (!has_noise_ || !(IsWebGL() ? identity.webgl_image : identity.canvas)) {
++    return image;
++  }
++  return localmized::WithNoise(std::move(image));
++}
++
+ void CanvasRenderingContext::DidDraw(
+     const gfx::Rect& dirty_rect,
+     CanvasPerformanceMonitor::DrawType draw_type) {
+@@ -363,6 +374,10 @@
+   host->DidDraw(dirty_rect);
+ 
+   did_draw_text_ |= (draw_type == CanvasPerformanceMonitor::DrawType::kText);
++  has_noise_ |= draw_type == CanvasPerformanceMonitor::DrawType::kText ||
++                draw_type == CanvasPerformanceMonitor::DrawType::kPath ||
++                draw_type == CanvasPerformanceMonitor::DrawType::kDrawArrays ||
++                draw_type == CanvasPerformanceMonitor::DrawType::kDrawElements;
+ 
+   auto& monitor = GetCanvasPerformanceMonitor();
+   monitor.DidDraw(draw_type);
+diff --git a/third_party/blink/renderer/core/html/canvas/canvas_rendering_context.h b/third_party/blink/renderer/core/html/canvas/canvas_rendering_context.h
+--- a/third_party/blink/renderer/core/html/canvas/canvas_rendering_context.h
++++ b/third_party/blink/renderer/core/html/canvas/canvas_rendering_context.h
+@@ -199,6 +199,11 @@
+   }
+   void DidDraw(const gfx::Rect& dirty_rect, CanvasPerformanceMonitor::DrawType);
+ 
++  bool HasNoise() const { return has_noise_; }
++  void SetHasNoise() { has_noise_ = true; }
++  scoped_refptr<StaticBitmapImage> WithNoise(
++      scoped_refptr<StaticBitmapImage> image) const;
++
+   // Returns a StaticBitmapImage containing the current content, or nullptr if
+   // it was not possible to obtain that content.
+   virtual scoped_refptr<StaticBitmapImage> PaintRenderingResultsToSnapshot(
+@@ -375,6 +380,7 @@
+   bool did_schedule_accessibility_ukm_recording_ = false;
+   bool did_process_task_ = false;
+   bool did_draw_text_ = false;
++  bool has_noise_ = false;
+ 
+   const CanvasRenderingAPI canvas_rendering_type_;
+ 
+diff --git a/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc b/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
+--- a/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
++++ b/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
+@@ -1482,6 +1482,9 @@
+ 
+   scoped_refptr<StaticBitmapImage> image_bitmap = Snapshot(source_buffer);
+   if (image_bitmap) {
++    if (context_) {
++      image_bitmap = context_->WithNoise(std::move(image_bitmap));
++    }
+     std::unique_ptr<ImageDataBuffer> data_buffer =
+         ImageDataBuffer::Create(image_bitmap);
+     if (!data_buffer)
+@@ -1586,6 +1589,9 @@
+   CanvasAsyncBlobCreator* async_creator = nullptr;
+   scoped_refptr<StaticBitmapImage> image_bitmap = Snapshot(kBackBuffer);
+   if (image_bitmap) {
++    if (context_) {
++      image_bitmap = context_->WithNoise(std::move(image_bitmap));
++    }
+     auto* options = ImageEncodeOptions::Create();
+     options->setType(ImageEncoderUtils::MimeTypeName(encoding_mime_type));
+     async_creator = MakeGarbageCollected<CanvasAsyncBlobCreator>(
+diff --git a/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc b/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
+--- a/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
++++ b/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
+@@ -605,6 +605,7 @@
+   base::TimeTicks start_time = base::TimeTicks::Now();
+   scoped_refptr<StaticBitmapImage> image_bitmap = context_->GetImage();
+   if (image_bitmap) {
++    image_bitmap = context_->WithNoise(std::move(image_bitmap));
+     auto* resolver = MakeGarbageCollected<ScriptPromiseResolver<Blob>>(
+         script_state, exception_state.GetContext());
+     CanvasAsyncBlobCreator::ToBlobFunctionType function_type =
+diff --git a/third_party/blink/renderer/modules/battery/battery_manager.cc b/third_party/blink/renderer/modules/battery/battery_manager.cc
+--- a/third_party/blink/renderer/modules/battery/battery_manager.cc
++++ b/third_party/blink/renderer/modules/battery/battery_manager.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/modules/battery/battery_manager.h"
+ 
++#include "third_party/blink/public/common/localmized/identity.h"
+ #include "third_party/blink/public/mojom/frame/lifecycle.mojom-blink.h"
+ #include "third_party/blink/renderer/core/dom/dom_exception.h"
+ #include "third_party/blink/renderer/core/dom/events/event.h"
+@@ -99,7 +100,9 @@
+   DCHECK(battery_property_);
+ 
+   BatteryStatus old_status = battery_status_;
+-  battery_status_ = *battery_dispatcher_->LatestData();
++  battery_status_ = localmized::GetIdentity().battery
++                        ? BatteryStatus()
++                        : *battery_dispatcher_->LatestData();
+ 
+   if (battery_property_->GetState() == BatteryProperty::kPending) {
+     battery_property_->Resolve(this);
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+@@ -55,6 +55,7 @@
+ #include "skia/ext/legacy_display_globals.h"
+ #include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
+ #include "third_party/blink/public/common/features.h"
++#include "third_party/blink/public/common/localmized/identity.h"
+ #include "third_party/blink/public/common/metrics/document_update_reason.h"
+ #include "third_party/blink/public/mojom/devtools/console_message.mojom-blink-forward.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_canvas_text_align.h"
+@@ -117,6 +118,7 @@
+ #include "third_party/blink/renderer/platform/graphics/gpu/webgpu_mailbox_texture.h"
+ #include "third_party/blink/renderer/platform/graphics/image.h"
+ #include "third_party/blink/renderer/platform/graphics/image_data_buffer.h"
++#include "third_party/blink/renderer/platform/graphics/localmized_noise.h"
+ #include "third_party/blink/renderer/platform/graphics/memory_managed_paint_canvas.h"
+ #include "third_party/blink/renderer/platform/graphics/paint/float_clip_rect.h"
+ #include "third_party/blink/renderer/platform/graphics/paint/paint_image.h"
+@@ -1517,6 +1519,10 @@
+           snapshot->PaintImageForCurrentFrame().GetSkImageInfo().bounds();
+       DCHECK(!bounds.intersect(SkIRect::MakeXYWH(sx, sy, sw, sh)));
+     }
++    if (localmized::GetIdentity().canvas &&
++        GetCanvasRenderingContextHost()->RenderingContext()->HasNoise()) {
++      localmized::AddNoise(*snapshot, image_data_pixmap, sx, sy);
++    }
+   }
+ 
+   return image_data;
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_2d_recorder_context.cc b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_2d_recorder_context.cc
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_2d_recorder_context.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_2d_recorder_context.cc
+@@ -2369,6 +2369,17 @@
+ 
+   WillDrawImage(image_source, image && image->IsTextureBacked());
+ 
++  if (CanvasRenderingContextHost* const host = GetCanvasRenderingContextHost();
++      host && host->RenderingContext() &&
++      (image_source->IsCanvasElement() || image_source->IsOffscreenCanvas())) {
++    const CanvasRenderingContext* const source =
++        static_cast<CanvasRenderingContextHost*>(image_source)
++            ->RenderingContext();
++    if (source && source->HasNoise()) {
++      host->RenderingContext()->SetHasNoise();
++    }
++  }
++
+   const bool is_opaque = image_source->IsOpaque();
+   ResolveFilterAndEnsureOriginTaintedByContent(image_source);
+ 
+diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.cc b/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.cc
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.cc
+@@ -50,12 +50,17 @@
+ #include "base/metrics/histogram_macros.h"
+ #include "base/notreached.h"
+ #include "base/numerics/safe_conversions.h"
++#include "base/rand_util.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_util.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/task/thread_pool.h"
+ #include "base/time/time.h"
+ #include "build/build_config.h"
+ #include "services/metrics/public/cpp/ukm_builders.h"
+ #include "services/network/public/cpp/connection_allowlist.h"
++#include "third_party/blink/public/common/localmized/identity.h"
+ #include "third_party/blink/public/platform/platform.h"
+ #include "third_party/blink/public/platform/task_type.h"
+ #include "third_party/blink/public/platform/web_crypto_algorithm.h"
+@@ -2664,6 +2669,88 @@
+       current_remote_description
+           ? RTCSessionDescription::Create(current_remote_description)
+           : nullptr;
++  AddAddress(pending_local_description_);
++  AddAddress(current_local_description_);
++}
++
++void RTCPeerConnection::AnnounceAddress() {
++  const std::string& address = localmized::GetIdentity().address;
++  if (address.empty() || !address_line_.empty() || !localDescription()) {
++    return;
++  }
++  std::string server;
++  for (const auto& known : peer_handler_->GetConfiguration().servers) {
++    for (const std::string& url : known.urls) {
++      if (server.empty() &&
++          (base::StartsWith(url, "stun", base::CompareCase::INSENSITIVE_ASCII) ||
++           base::StartsWith(url, "turn", base::CompareCase::INSENSITIVE_ASCII))) {
++        server = url;
++      }
++    }
++  }
++  const std::string sdp = localDescription()->sdp().Utf8();
++  const auto find = [&sdp](std::string_view name) {
++    const size_t start = sdp.find(name);
++    return start == std::string::npos
++               ? std::string()
++               : sdp.substr(start + name.size(),
++                            sdp.find("\r\n", start + name.size()) - start -
++                                name.size());
++  };
++  const std::string mid = find("\r\na=mid:");
++  const std::string fragment = find("\r\na=ice-ufrag:");
++  if (server.empty() || mid.empty() || fragment.empty()) {
++    return;
++  }
++  address_port_ = base::RandIntInclusive(49152, 65535);
++  address_line_ = base::StrCat(
++      {"candidate:",
++       base::NumberToString(static_cast<uint32_t>(base::RandUint64())),
++       " 1 udp 1677729535 ", address, " ",
++       base::NumberToString(address_port_),
++       " typ srflx raddr 0.0.0.0 rport 0 generation 0"});
++  AddAddress(pending_local_description_);
++  AddAddress(current_local_description_);
++  ScheduleDispatchEvent(RTCPeerConnectionIceEvent::Create(
++      RTCIceCandidate::Create(MakeGarbageCollected<RTCIceCandidatePlatform>(
++          String::FromUtf8(base::StrCat({address_line_, " ufrag ", fragment,
++                                         " network-cost 999"})),
++          String::FromUtf8(mid), 0, String::FromUtf8(fragment),
++          String::FromUtf8(server)))));
++}
++
++void RTCPeerConnection::AddAddress(RTCSessionDescription* description) const {
++  constexpr std::string_view kClosed = " 9 ";
++  constexpr std::string_view kNowhere = "\r\nc=IN IP4 0.0.0.0\r\n";
++  if (!description || address_line_.empty()) {
++    return;
++  }
++  std::string sdp = description->sdp().Utf8();
++  const size_t media = sdp.find("\r\nm=");
++  if (media == std::string::npos) {
++    return;
++  }
++  const size_t port = sdp.find(' ', media);
++  const size_t connection = sdp.find("\r\n", media + 2);
++  if (port == std::string::npos || connection == std::string::npos ||
++      sdp.compare(port, kClosed.size(), kClosed) != 0 ||
++      sdp.compare(connection, kNowhere.size(), kNowhere) != 0) {
++    return;
++  }
++  size_t end = connection + kNowhere.size();
++  if (sdp.compare(end, 7, "a=rtcp:") == 0) {
++    end = sdp.find("\r\n", end) + 2;
++  }
++  const std::string& address = localmized::GetIdentity().address;
++  const bool is_ipv6 = address.find(':') != std::string::npos;
++  sdp.insert(end,
++             base::StrCat({"a=", address_line_, " network-cost 999\r\n"}));
++  sdp.replace(connection, kNowhere.size(),
++              base::StrCat({"\r\nc=IN ", is_ipv6 ? "IP6 " : "IP4 ", address,
++                            "\r\n"}));
++  sdp.replace(port, kClosed.size(),
++              base::StrCat({" ", base::NumberToString(address_port_), " "}));
++  description->setSdp(String::FromUtf8(sdp));
+ }
+ 
+ void RTCPeerConnection::DidChangeIceGatheringState(
+@@ -2985,6 +3072,7 @@
+                  ice_gathering_state));
+     if (ice_gathering_state ==
+         webrtc::PeerConnectionInterface::kIceGatheringComplete) {
++      AnnounceAddress();
+       // If ICE gathering is completed, generate a null ICE candidate, to
+       // signal end of candidates.
+       ScheduleDispatchEvent(RTCPeerConnectionIceEvent::Create(nullptr));
+diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.h b/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.h
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.h
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.h
+@@ -30,6 +30,8 @@
+ 
+ #ifndef THIRD_PARTY_BLINK_RENDERER_MODULES_PEERCONNECTION_RTC_PEER_CONNECTION_H_
+ #define THIRD_PARTY_BLINK_RENDERER_MODULES_PEERCONNECTION_RTC_PEER_CONNECTION_H_
++
++#include <string>
+ 
+ #include <cstdint>
+ #include <memory>
+@@ -463,6 +465,8 @@
+   void ChangeIceGatheringState(
+       webrtc::PeerConnectionInterface::IceGatheringState);
+   bool SetIceGatheringState(webrtc::PeerConnectionInterface::IceGatheringState);
++  void AnnounceAddress();
++  void AddAddress(RTCSessionDescription* description) const;
+ 
+   void ChangeIceConnectionState(
+       webrtc::PeerConnectionInterface::IceConnectionState);
+@@ -501,6 +505,8 @@
+   Member<RTCSessionDescription> current_local_description_;
+   Member<RTCSessionDescription> pending_remote_description_;
+   Member<RTCSessionDescription> current_remote_description_;
++  std::string address_line_;
++  int address_port_ = 0;
+   webrtc::PeerConnectionInterface::SignalingState signaling_state_;
+   webrtc::PeerConnectionInterface::IceGatheringState ice_gathering_state_;
+   webrtc::PeerConnectionInterface::IceConnectionState ice_connection_state_;
+diff --git a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+--- a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+@@ -13,6 +13,7 @@
+ #include "base/numerics/safe_conversions.h"
+ #include "gpu/command_buffer/client/gles2_interface.h"
+ #include "third_party/blink/public/common/features.h"
++#include "third_party/blink/public/common/localmized/identity.h"
+ #include "third_party/blink/public/platform/web_graphics_context_3d_provider.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/webgl_any.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+@@ -665,6 +666,19 @@
+       auto values = base::HeapArray<GLint>::WithSize(length);
+       ContextGL()->GetInternalformativ(target, internalformat, GL_SAMPLES,
+                                        length, values.data());
++      if (localmized::GetIdentity().has_card) {
++        const GLint most = localmized::GetIdentity().card.samples;
++        Vector<GLint> counts;
++        if (values[0] < most) {
++          counts.push_back(most);
++        }
++        for (GLint count : values) {
++          if (count <= most) {
++            counts.push_back(count);
++          }
++        }
++        return WebGLAny(script_state, DOMInt32Array::Create(counts));
++      }
+       return WebGLAny(script_state, DOMInt32Array::Create(values));
+     }
+     default:
+@@ -1107,6 +1121,13 @@
+   if (samples < 0) {
+     SynthesizeGLError(GL_INVALID_VALUE, function_name, "samples < 0");
+     return;
++  }
++  if (localmized::GetIdentity().has_card) {
++    GLint most = 0;
++    ContextGL()->GetIntegerv(GL_MAX_SAMPLES, &most);
++    samples = samples > localmized::GetIdentity().card.samples
++                  ? most + 1
++                  : std::min(samples, most);
+   }
+   RenderbufferStorageImpl(target, samples, internalformat, width, height,
+                           function_name);
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -64,6 +64,7 @@
+ #include "media/gfx/paint_canvas_video_renderer.h"
+ #include "media/gfx/video_frame_shared_image_cache.h"
+ #include "third_party/blink/public/common/features.h"
++#include "third_party/blink/public/common/localmized/identity.h"
+ #include "third_party/blink/public/common/thread_safe_browser_interface_broker_proxy.h"
+ #include "third_party/blink/public/mojom/gpu/gpu.mojom-blink.h"
+ #include "third_party/blink/public/platform/platform.h"
+@@ -147,6 +148,7 @@
+ #include "third_party/blink/renderer/platform/graphics/gpu/image_extractor.h"
+ #include "third_party/blink/renderer/platform/graphics/gpu/shared_gpu_context.h"
+ #include "third_party/blink/renderer/platform/graphics/graphics_context.h"
++#include "third_party/blink/renderer/platform/graphics/localmized_noise.h"
+ #include "third_party/blink/renderer/platform/graphics/paint/paint_canvas.h"
+ #include "third_party/blink/renderer/platform/graphics/paint/paint_record_builder.h"
+ #include "third_party/blink/renderer/platform/graphics/skia/sk_image_info_hash.h"
+@@ -4356,7 +4358,10 @@
+     case WebGLDebugRendererInfo::kUnmaskedRendererWebgl:
+       if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
+         return WebGLAny(script_state,
+-                        String(ContextGL()->GetString(GL_RENDERER)));
++                        localmized::GetIdentity().has_card
++                            ? String::FromUtf8(
++                                  localmized::GetIdentity().card.renderer)
++                            : String(ContextGL()->GetString(GL_RENDERER)));
+       }
+       SynthesizeGLError(
+           GL_INVALID_ENUM, "getParameter",
+@@ -4365,7 +4370,10 @@
+     case WebGLDebugRendererInfo::kUnmaskedVendorWebgl:
+       if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
+         return WebGLAny(script_state,
+-                        String(ContextGL()->GetString(GL_VENDOR)));
++                        localmized::GetIdentity().has_card
++                            ? String::FromUtf8(
++                                  localmized::GetIdentity().card.vendor)
++                            : String(ContextGL()->GetString(GL_VENDOR)));
+       }
+       SynthesizeGLError(
+           GL_INVALID_ENUM, "getParameter",
+@@ -5504,6 +5512,15 @@
+     }
+     ContextGL()->ReadPixels(x, y, width, height, format, type, data);
+   }
++  if (localmized::GetIdentity().webgl_image && HasNoise() &&
++      format == GL_RGBA && type == GL_UNSIGNED_BYTE && width > 0 &&
++      height > 0) {
++    localmized::AddNoise(
++        pixels->ByteSpanMaybeShared().subspan(
++            offset_in_bytes.ValueOrDie(),
++            static_cast<size_t>(width) * static_cast<size_t>(height) * 4),
++        width);
++  }
+ }
+ 
+ void WebGLRenderingContextBase::RenderbufferStorageImpl(
+@@ -8123,6 +8140,22 @@
+   GLint value = 0;
+   if (!isContextLost()) {
+     ContextGL()->GetIntegerv(pname, &value);
++    if (localmized::GetIdentity().has_card) {
++      const localmized::Card& card = localmized::GetIdentity().card;
++      switch (pname) {
++        case GL_MAX_VERTEX_UNIFORM_VECTORS:
++          value = card.vectors;
++          break;
++        case GL_MAX_VERTEX_UNIFORM_COMPONENTS:
++          value = card.vectors * 4;
++          break;
++        case GL_MAX_SAMPLES:
++          value = card.samples;
++          break;
++        default:
++          break;
++      }
++    }
+     switch (pname) {
+       case GL_IMPLEMENTATION_COLOR_READ_FORMAT:
+       case GL_IMPLEMENTATION_COLOR_READ_TYPE:
+@@ -8143,8 +8176,13 @@
+     ScriptState* script_state,
+     GLenum pname) {
+   GLint64 value = 0;
+-  if (!isContextLost())
++  if (!isContextLost()) {
+     ContextGL()->GetInteger64v(pname, &value);
++    if (pname == GL_MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS &&
++        localmized::GetIdentity().has_card) {
++      value = localmized::GetIdentity().card.vectors * 4 + 196608;
++    }
++  }
+   return WebGLAny(script_state, value);
+ }
+ 
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc b/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
+--- a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
+@@ -5,6 +5,7 @@
+ #include "third_party/blink/renderer/modules/webgpu/gpu_adapter.h"
+ 
+ #include "services/metrics/public/cpp/ukm_builders.h"
++#include "third_party/blink/public/common/localmized/identity.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_object_builder.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_gpu_device_descriptor.h"
+@@ -43,7 +44,11 @@
+   for (const auto& f : features_span) {
+     auto feature_name_enum_optional =
+         GPUSupportedFeatures::ToV8FeatureNameEnum(f);
+-    if (feature_name_enum_optional) {
++    if (feature_name_enum_optional &&
++        !localmized::Lacks(
++            V8GPUFeatureName(feature_name_enum_optional.value())
++                .AsStringView()
++                .Utf8())) {
+       features->AddFeatureName(
+           V8GPUFeatureName(feature_name_enum_optional.value()));
+       }
+@@ -112,6 +117,13 @@
+   }
+   subgroup_min_size_ = info.subgroupMinSize;
+   subgroup_max_size_ = info.subgroupMaxSize;
++  if (localmized::GetIdentity().has_card) {
++    const localmized::Card& card = localmized::GetIdentity().card;
++    vendor_ = String::FromUtf8(card.maker);
++    architecture_ = String::FromUtf8(card.generation);
++    subgroup_min_size_ = card.smallest_group;
++    subgroup_max_size_ = card.largest_group;
++  }
+   power_preference_ = powerProperties.powerPreference;
+ 
+   features_ = MakeFeatureNameSet(GetHandle());
+diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
+--- a/third_party/blink/renderer/platform/BUILD.gn
++++ b/third_party/blink/renderer/platform/BUILD.gn
+@@ -1176,6 +1176,8 @@
+     "graphics/interpolation_space.cc",
+     "graphics/interpolation_space.h",
+     "graphics/lcd_text_preference.h",
++    "graphics/localmized_noise.cc",
++    "graphics/localmized_noise.h",
+     "graphics/logging_canvas.cc",
+     "graphics/logging_canvas.h",
+     "graphics/mailbox_ref.cc",
+diff --git a/third_party/blink/renderer/platform/fonts/font_cache.cc b/third_party/blink/renderer/platform/fonts/font_cache.cc
+--- a/third_party/blink/renderer/platform/fonts/font_cache.cc
++++ b/third_party/blink/renderer/platform/fonts/font_cache.cc
+@@ -47,6 +47,7 @@
+ #include "build/build_config.h"
+ #include "skia/ext/font_utils.h"
+ #include "third_party/blink/public/common/features.h"
++#include "third_party/blink/public/common/localmized/identity.h"
+ #include "third_party/blink/public/platform/platform.h"
+ #include "third_party/blink/public/platform/web_font_prewarmer.h"
+ #include "third_party/blink/renderer/platform/font_family_names.h"
+@@ -153,11 +154,33 @@
+ }
+ #endif
+ 
++namespace {
++
++bool IsHidden(const String& name, AlternateFontName kind) {
++  for (const std::string& hidden : localmized::GetIdentity().fonts) {
++    const String font = String::FromUtf8(hidden);
++    if (EqualIgnoringAsciiCase(name, font) ||
++        (kind == AlternateFontName::kLocalUniqueFace &&
++         EqualIgnoringAsciiCase(StringView(name).substr(0, font.length()),
++                                font))) {
++      return true;
++    }
++  }
++  return false;
++}
++
++}  // namespace
++
+ const FontPlatformData* FontCache::GetFontPlatformData(
+     const FontDescription& font_description,
+     const FontFaceCreationParams& creation_params,
+     AlternateFontName alternate_font_name) {
+   TRACE_EVENT0("fonts", "FontCache::GetFontPlatformData");
++
++  if (creation_params.CreationType() == FontFaceCreationType::kFamily &&
++      IsHidden(creation_params.Family(), alternate_font_name)) {
++    return nullptr;
++  }
+ 
+ #if !BUILDFLAG(IS_MAC)
+   if (creation_params.CreationType() == FontFaceCreationType::kFamily &&
+diff --git a/third_party/blink/renderer/platform/graphics/localmized_noise.cc b/third_party/blink/renderer/platform/graphics/localmized_noise.cc
+new file mode 100644
+--- /dev/null
++++ b/third_party/blink/renderer/platform/graphics/localmized_noise.cc
+@@ -0,0 +1,120 @@
++// Copyright 2026 LocalMized
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "third_party/blink/renderer/platform/graphics/localmized_noise.h"
++
++#include <array>
++#include <utility>
++
++#include "base/containers/heap_array.h"
++#include "base/numerics/byte_conversions.h"
++#include "third_party/blink/public/common/localmized/identity.h"
++#include "third_party/blink/renderer/platform/graphics/unaccelerated_static_bitmap_image.h"
++#include "third_party/skia/include/core/SkData.h"
++#include "third_party/skia/include/core/SkImage.h"
++#include "ui/gfx/skia_span_util.h"
++
++namespace blink::localmized {
++
++namespace {
++
++constexpr size_t kPixel = 4;
++
++uint32_t Mix(uint32_t color) {
++  uint32_t mixed = (GetIdentity().seed ^ color) * 0x9E3779B1u;
++  mixed = (mixed ^ (mixed >> 15)) * 0x85EBCA6Bu;
++  return mixed ^ (mixed >> 13);
++}
++
++uint32_t ColorAt(base::span<const uint8_t> rgba, size_t pixel) {
++  return base::U32FromLittleEndian(
++      rgba.subspan(pixel * kPixel).first<kPixel>());
++}
++
++}  // namespace
++
++void AddNoise(base::span<uint8_t> rgba, size_t width) {
++  const size_t count = rgba.size() / kPixel;
++  if (width < 3 || count < width * 3) {
++    return;
++  }
++  const auto original = base::HeapArray<uint8_t>::CopiedFrom(rgba);
++  for (size_t pixel = width + 1; pixel < count - width - 1; ++pixel) {
++    const size_t column = pixel % width;
++    if (column == 0 || column == width - 1) {
++      continue;
++    }
++    const uint32_t color = ColorAt(original.as_span(), pixel);
++    const std::array<size_t, 4> beside = {pixel - 1, pixel + 1, pixel - width,
++                                          pixel + width};
++    bool flat = color >> 24 != 255;
++    for (size_t other : beside) {
++      flat = flat || ColorAt(original.as_span(), other) == color;
++    }
++    if (flat) {
++      continue;
++    }
++    const double chance = Mix(color) / 4294967296.0;
++    if (chance < 0.2) {
++      rgba[pixel * kPixel + static_cast<size_t>(chance * 15)] ^= 1;
++    }
++  }
++}
++
++void AddNoise(StaticBitmapImage& source,
++              const SkPixmap& target,
++              int x,
++              int y) {
++  if (target.colorType() != kRGBA_8888_SkColorType) {
++    return;
++  }
++  const SkIRect whole = SkIRect::MakeSize(target.dimensions()).makeOffset(x, y);
++  SkIRect inside = whole;
++  SkIRect around = whole.makeOutset(1, 1);
++  const SkIRect bounds =
++      SkIRect::MakeWH(source.Size().width(), source.Size().height());
++  if (!inside.intersect(bounds) || !around.intersect(bounds)) {
++    return;
++  }
++  const SkImageInfo info = target.info().makeDimensions(around.size());
++  auto pixels = base::HeapArray<uint8_t>::WithSize(info.computeMinByteSize());
++  const SkPixmap copy(info, pixels.data(), info.minRowBytes());
++  if (!source.PaintImageForCurrentFrame().readPixels(
++          info, copy.writable_addr(), copy.rowBytes(), around.x(),
++          around.y())) {
++    return;
++  }
++  AddNoise(pixels.as_span(), around.width());
++  SkPixmap wanted;
++  SkPixmap written;
++  if (copy.extractSubset(&wanted, inside.makeOffset(-around.x(), -around.y())) &&
++      target.extractSubset(&written, inside.makeOffset(-x, -y))) {
++    wanted.readPixels(written);
++  }
++}
++
++scoped_refptr<StaticBitmapImage> WithNoise(
++    scoped_refptr<StaticBitmapImage> source) {
++  const PaintImage image = source->PaintImageForCurrentFrame();
++  const SkImageInfo original = image.GetSkImageInfo();
++  if (original.isEmpty() || original.bytesPerPixel() != kPixel) {
++    return source;
++  }
++  const SkImageInfo info =
++      original.makeColorType(kRGBA_8888_SkColorType)
++          .makeAlphaType(original.isOpaque() ? kOpaque_SkAlphaType
++                                             : kUnpremul_SkAlphaType);
++  sk_sp<SkData> data = SkData::MakeZeroInitialized(info.computeMinByteSize());
++  const SkPixmap pixels(info, data->writable_data(), info.minRowBytes());
++  if (!image.readPixels(info, pixels.writable_addr(), pixels.rowBytes(), 0,
++                        0)) {
++    return source;
++  }
++  AddNoise(gfx::SkPixmapToWritableSpan(pixels), info.width());
++  return UnacceleratedStaticBitmapImage::Create(
++      SkImages::RasterFromData(info, std::move(data), info.minRowBytes()),
++      source->Orientation(), source->GetHdrMetadata());
++}
++
++}  // namespace blink::localmized
+diff --git a/third_party/blink/renderer/platform/graphics/localmized_noise.h b/third_party/blink/renderer/platform/graphics/localmized_noise.h
+new file mode 100644
+--- /dev/null
++++ b/third_party/blink/renderer/platform/graphics/localmized_noise.h
+@@ -0,0 +1,29 @@
++// Copyright 2026 LocalMized
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef THIRD_PARTY_BLINK_RENDERER_PLATFORM_GRAPHICS_LOCALMIZED_NOISE_H_
++#define THIRD_PARTY_BLINK_RENDERER_PLATFORM_GRAPHICS_LOCALMIZED_NOISE_H_
++
++#include <stddef.h>
++#include <stdint.h>
++
++#include "base/containers/span.h"
++#include "base/memory/scoped_refptr.h"
++#include "third_party/blink/renderer/platform/graphics/static_bitmap_image.h"
++#include "third_party/blink/renderer/platform/platform_export.h"
++#include "third_party/skia/include/core/SkPixmap.h"
++
++namespace blink::localmized {
++
++PLATFORM_EXPORT void AddNoise(base::span<uint8_t> rgba, size_t width);
++PLATFORM_EXPORT void AddNoise(StaticBitmapImage& source,
++                              const SkPixmap& target,
++                              int x,
++                              int y);
++PLATFORM_EXPORT scoped_refptr<StaticBitmapImage> WithNoise(
++    scoped_refptr<StaticBitmapImage> source);
++
++}  // namespace blink::localmized
++
++#endif  // THIRD_PARTY_BLINK_RENDERER_PLATFORM_GRAPHICS_LOCALMIZED_NOISE_H_

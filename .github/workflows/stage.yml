@@ -8,11 +8,21 @@ on:
       state:
         type: string
         required: true
+      source:
+        type: string
+        default: ''
+      run:
+        type: string
+        default: ''
+      patched:
+        type: boolean
+        default: false
     outputs:
       finished:
         value: ${{ jobs.stage.outputs.finished }}
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
@@ -51,11 +61,13 @@ jobs:
       - if: inputs.resume
         uses: actions/download-artifact@v8
         with:
-          name: ${{ inputs.state }}
+          name: ${{ inputs.source || inputs.state }}
           path: C:\
+          run-id: ${{ inputs.run || github.run_id }}
+          github-token: ${{ github.token }}
       - id: build
         shell: pwsh
-        run: python tools/core.py --minutes 285
+        run: python tools/core.py --minutes 285 ${{ inputs.patched && '--patched' || '' }}
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.state }}
@@ -63,4 +75,12 @@ jobs:
           compression-level: 0
           retention-days: ${{ steps.build.outputs.finished == 'true' && 60 || 5 }}
           overwrite: true
+          if-no-files-found: error
+      - if: inputs.patched && steps.build.outputs.finished == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: chromium
+          path: C:\chromium.zip
+          compression-level: 0
+          retention-days: 60
           if-no-files-found: error

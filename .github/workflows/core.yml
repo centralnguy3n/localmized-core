@@ -1,0 +1,27 @@
+name: core
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: Number of the finished base run
+        type: string
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  stage-1:
+    uses: ./.github/workflows/stage.yml
+    with: { resume: true, state: core, source: base, run: "${{ inputs.run }}", patched: true }
+  stage-2:
+    needs: stage-1
+    if: needs.stage-1.outputs.finished == 'false'
+    uses: ./.github/workflows/stage.yml
+    with: { resume: true, state: core, patched: true }
+  stage-3:
+    needs: stage-2
+    if: needs.stage-2.outputs.finished == 'false'
+    uses: ./.github/workflows/stage.yml
+    with: { resume: true, state: core, patched: true }

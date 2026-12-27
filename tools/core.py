@@ -15,7 +15,8 @@ SOURCE = ROOT / "src"
 OUTPUT = SOURCE / "out" / "Core"
 TOOLS = ROOT / "depot_tools"
 STATE = ROOT.parent / "state.zip"
-UNFINISHED = 124
+PACKAGE = ROOT.parent / "chromium.zip"
+PATCHED = ROOT / "patched"
 
 SOLUTIONS = """solutions = [{
   "name": "src",
@@ -69,6 +70,14 @@ def fetch():
         drop(folder)
 
 
+def patch():
+    if PATCHED.exists():
+        return
+    for change in sorted((HERE / "patches").glob("*.patch")):
+        run("git", "apply", "--verbose", change, folder=SOURCE)
+    PATCHED.touch()
+
+
 def configure():
     OUTPUT.mkdir(parents=True, exist_ok=True)
     settings = (HERE / "args.gn").read_text()
@@ -102,11 +111,27 @@ def compile_until(deadline):
     return True
 
 
+def package():
+    listed = subprocess.run(
+        [str(SOURCE / "buildtools" / "win" / "gn.exe"), "desc", str(OUTPUT), "//chrome:chrome", "runtime_deps"],
+        cwd=SOURCE,
+        env=environment(),
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.split()
+    files = [name.removeprefix("./") for name in listed if not name.endswith(".pdb") and not name.startswith("../")]
+    names = ROOT / "files.txt"
+    names.write_text("\n".join(files))
+    run("7z", "a", "-tzip", "-mx=7", "-bso0", PACKAGE, f"@{names}", folder=OUTPUT)
+    print(f"Package: {PACKAGE.stat().st_size >> 20} MB", flush=True)
+
+
 def free():
     print(f"Free: {shutil.disk_usage(ROOT.anchor).free >> 30} GB", flush=True)
 
 
-def stage(minutes):
+def stage(minutes, patched):
     deadline = float(os.environ["STARTED"]) + minutes * 60
     free()
     if STATE.exists():
@@ -115,8 +140,12 @@ def stage(minutes):
     else:
         fetch()
     free()
+    if patched:
+        patch()
     configure()
     done = compile_until(deadline)
+    if done and patched:
+        package()
     free()
     run("7z", "a", "-tzip", "-mx=1", "-mtc=on", "-bso0", STATE, ROOT, folder=ROOT.anchor)
     print(f"State: {STATE.stat().st_size >> 20} MB", flush=True)
@@ -127,7 +156,9 @@ def stage(minutes):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--minutes", type=int, required=True)
-    stage(parser.parse_args().minutes)
+    parser.add_argument("--patched", action="store_true")
+    chosen = parser.parse_args()
+    stage(chosen.minutes, chosen.patched)
 
 
 if __name__ == "__main__":
