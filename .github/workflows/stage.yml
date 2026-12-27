@@ -17,6 +17,9 @@ on:
       patched:
         type: boolean
         default: false
+      minutes:
+        type: number
+        default: 285
     outputs:
       finished:
         value: ${{ jobs.stage.outputs.finished }}
@@ -67,7 +70,7 @@ jobs:
           github-token: ${{ github.token }}
       - id: build
         shell: pwsh
-        run: python tools/core.py --minutes 285 ${{ inputs.patched && '--patched' || '' }}
+        run: python tools/core.py --minutes ${{ inputs.minutes }} ${{ inputs.patched && '--patched' || '' }}
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.state }}

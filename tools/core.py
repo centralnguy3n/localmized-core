@@ -68,6 +68,8 @@ def fetch():
     run("cmd", "/c", "gclient.bat", "runhooks")
     for folder in [path for path in SOURCE.rglob(".git") if path.is_dir()]:
         drop(folder)
+    for link in [path for path in SOURCE.rglob("*") if path.is_symlink() and not os.path.exists(path)]:
+        link.unlink()
 
 
 def patch():
