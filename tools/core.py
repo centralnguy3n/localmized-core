@@ -16,7 +16,9 @@ OUTPUT = SOURCE / "out" / "Core"
 TOOLS = ROOT / "depot_tools"
 STATE = ROOT.parent / "state.zip"
 PACKAGE = ROOT.parent / "chromium.zip"
-PATCHED = ROOT / "patched"
+APPLIED = ROOT / "applied"
+PATCHES = HERE / "patches"
+SEVEN_ZIP_WARNING = 1
 
 SOLUTIONS = """solutions = [{
   "name": "src",
@@ -73,11 +75,22 @@ def fetch():
 
 
 def patch():
-    if PATCHED.exists():
+    wanted = {path.name: path.read_bytes() for path in sorted(PATCHES.glob("*.patch"))}
+    applied = {path.name: path.read_bytes() for path in sorted(APPLIED.glob("*.patch"))}
+    if wanted == applied:
         return
-    for change in sorted((HERE / "patches").glob("*.patch")):
-        run("git", "apply", "--verbose", change, folder=SOURCE)
-    PATCHED.touch()
+    for name in reversed(applied):
+        run("git", "apply", "--reverse", APPLIED / name, folder=SOURCE)
+        (APPLIED / name).unlink()
+    APPLIED.mkdir(exist_ok=True)
+    for name in wanted:
+        run("git", "apply", PATCHES / name, folder=SOURCE)
+        shutil.copy(PATCHES / name, APPLIED)
+
+
+def patched_sources():
+    lines = [line for path in sorted(PATCHES.glob("*.patch")) for line in path.read_text(encoding="utf-8").splitlines()]
+    return sorted({line.removeprefix("+++ b/") for line in lines if line.startswith("+++ b/") and line.endswith(".cc")})
 
 
 def configure():
@@ -89,8 +102,8 @@ def configure():
     run(SOURCE / "buildtools" / "win" / "gn.exe", "gen", OUTPUT, "--fail-on-unused-args", folder=SOURCE)
 
 
-def compile_until(deadline):
-    command = [str(SOURCE / "third_party" / "ninja" / "ninja.exe"), "-C", str(OUTPUT), "chrome"]
+def compile_until(deadline, *targets):
+    command = [str(SOURCE / "third_party" / "ninja" / "ninja.exe"), "-C", str(OUTPUT), "-k", "0", *targets]
     print(">", *command, flush=True)
     process = subprocess.Popen(
         command,
@@ -99,7 +112,7 @@ def compile_until(deadline):
         creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
     )
     try:
-        code = process.wait(max(60, deadline - time.time()))
+        return "failed" if process.wait(max(60, deadline - time.time())) else "finished"
     except subprocess.TimeoutExpired:
         process.send_signal(signal.CTRL_BREAK_EVENT)
         try:
@@ -107,10 +120,7 @@ def compile_until(deadline):
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
-        return False
-    if code:
-        sys.exit(f"The build failed with exit code {code}.")
-    return True
+        return "unfinished"
 
 
 def package():
@@ -133,7 +143,16 @@ def free():
     print(f"Free: {shutil.disk_usage(ROOT.anchor).free >> 30} GB", flush=True)
 
 
-def stage(minutes, patched):
+def save():
+    command = ["7z", "a", "-tzip", "-mx=1", "-mtc=on", "-bso0", str(STATE), str(ROOT)]
+    print(">", *command, flush=True)
+    code = subprocess.run(command, cwd=ROOT.anchor).returncode
+    if code not in (0, SEVEN_ZIP_WARNING):
+        sys.exit(f"Saving the state failed with exit code {code}.")
+    print(f"State: {STATE.stat().st_size >> 20} MB", flush=True)
+
+
+def stage(minutes):
     deadline = float(os.environ["STARTED"]) + minutes * 60
     free()
     if STATE.exists():
@@ -142,25 +161,23 @@ def stage(minutes, patched):
     else:
         fetch()
     free()
-    if patched:
-        patch()
+    patch()
     configure()
-    done = compile_until(deadline)
-    if done and patched:
+    result = compile_until(deadline, *[f"../../{name}^" for name in patched_sources()])
+    if result == "finished":
+        result = compile_until(deadline, "chrome")
+    if result == "finished":
         package()
     free()
-    run("7z", "a", "-tzip", "-mx=1", "-mtc=on", "-bso0", STATE, ROOT, folder=ROOT.anchor)
-    print(f"State: {STATE.stat().st_size >> 20} MB", flush=True)
+    save()
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-        output.write(f"finished={str(done).lower()}\n")
+        output.write(f"result={result}\n")
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--minutes", type=int, required=True)
-    parser.add_argument("--patched", action="store_true")
-    chosen = parser.parse_args()
-    stage(chosen.minutes, chosen.patched)
+    stage(parser.parse_args().minutes)
 
 
 if __name__ == "__main__":

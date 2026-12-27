@@ -2,9 +2,6 @@ name: stage
 on:
   workflow_call:
     inputs:
-      resume:
-        type: boolean
-        required: true
       state:
         type: string
         required: true
@@ -14,15 +11,9 @@ on:
       run:
         type: string
         default: ''
-      patched:
-        type: boolean
-        default: false
-      minutes:
-        type: number
-        default: 285
     outputs:
-      finished:
-        value: ${{ jobs.stage.outputs.finished }}
+      result:
+        value: ${{ jobs.stage.outputs.result }}
 
 permissions:
   actions: read
@@ -33,7 +24,7 @@ jobs:
     runs-on: windows-2025-vs2026
     timeout-minutes: 358
     outputs:
-      finished: ${{ steps.build.outputs.finished }}
+      result: ${{ steps.build.outputs.result }}
     steps:
       - name: Note the start
         shell: bash
@@ -61,25 +52,24 @@ jobs:
           }
           if (-not (Test-Path "$kit\Include\10.0.28000.0\um")) { throw 'Windows SDK 10.0.28000.0 is missing.' }
           if (-not (Test-Path "$kit\Debuggers\x64\dbghelp.dll")) { throw 'The debugging tools are missing.' }
-      - if: inputs.resume
+      - if: inputs.source
         uses: actions/download-artifact@v8
         with:
-          name: ${{ inputs.source || inputs.state }}
+          name: ${{ inputs.source }}
           path: D:\
           run-id: ${{ inputs.run || github.run_id }}
           github-token: ${{ github.token }}
       - id: build
         shell: pwsh
-        run: python tools/core.py --minutes ${{ inputs.minutes }} ${{ inputs.patched && '--patched' || '' }}
+        run: python tools/core.py --minutes 120
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.state }}
           path: D:\state.zip
           compression-level: 0
-          retention-days: ${{ steps.build.outputs.finished == 'true' && 60 || 5 }}
-          overwrite: true
+          retention-days: ${{ steps.build.outputs.result == 'finished' && 60 || 5 }}
           if-no-files-found: error
-      - if: inputs.patched && steps.build.outputs.finished == 'true'
+      - if: steps.build.outputs.result == 'finished'
         uses: actions/upload-artifact@v7
         with:
           name: chromium
@@ -87,3 +77,8 @@ jobs:
           compression-level: 0
           retention-days: 60
           if-no-files-found: error
+      - if: steps.build.outputs.result == 'failed'
+        shell: bash
+        run: |
+          echo "The compiler reported errors. The state is saved as ${{ inputs.state }}."
+          exit 1

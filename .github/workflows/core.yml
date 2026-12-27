@@ -3,25 +3,75 @@ on:
   workflow_dispatch:
     inputs:
       run:
-        description: Number of the finished base run
+        description: Number of the run to continue, empty to start from the source
         type: string
-        required: true
+      source:
+        description: Name of the saved state in that run
+        type: string
 
 permissions:
   actions: read
   contents: read
 
+concurrency:
+  group: core
+
 jobs:
   stage-1:
     uses: ./.github/workflows/stage.yml
-    with: { resume: true, state: core, source: base, run: "${{ inputs.run }}", patched: true }
+    with: { state: state-1, source: "${{ inputs.source }}", run: "${{ inputs.run }}" }
   stage-2:
     needs: stage-1
-    if: needs.stage-1.outputs.finished == 'false'
+    if: needs.stage-1.outputs.result == 'unfinished'
     uses: ./.github/workflows/stage.yml
-    with: { resume: true, state: core, patched: true }
+    with: { state: state-2, source: state-1 }
   stage-3:
     needs: stage-2
-    if: needs.stage-2.outputs.finished == 'false'
+    if: needs.stage-2.outputs.result == 'unfinished'
     uses: ./.github/workflows/stage.yml
-    with: { resume: true, state: core, patched: true }
+    with: { state: state-3, source: state-2 }
+  stage-4:
+    needs: stage-3
+    if: needs.stage-3.outputs.result == 'unfinished'
+    uses: ./.github/workflows/stage.yml
+    with: { state: state-4, source: state-3 }
+  stage-5:
+    needs: stage-4
+    if: needs.stage-4.outputs.result == 'unfinished'
+    uses: ./.github/workflows/stage.yml
+    with: { state: state-5, source: state-4 }
+  stage-6:
+    needs: stage-5
+    if: needs.stage-5.outputs.result == 'unfinished'
+    uses: ./.github/workflows/stage.yml
+    with: { state: state-6, source: state-5 }
+  stage-7:
+    needs: stage-6
+    if: needs.stage-6.outputs.result == 'unfinished'
+    uses: ./.github/workflows/stage.yml
+    with: { state: state-7, source: state-6 }
+  stage-8:
+    needs: stage-7
+    if: needs.stage-7.outputs.result == 'unfinished'
+    uses: ./.github/workflows/stage.yml
+    with: { state: state-8, source: state-7 }
+  stage-9:
+    needs: stage-8
+    if: needs.stage-8.outputs.result == 'unfinished'
+    uses: ./.github/workflows/stage.yml
+    with: { state: state-9, source: state-8 }
+  stage-10:
+    needs: stage-9
+    if: needs.stage-9.outputs.result == 'unfinished'
+    uses: ./.github/workflows/stage.yml
+    with: { state: state-10, source: state-9 }
+  stage-11:
+    needs: stage-10
+    if: needs.stage-10.outputs.result == 'unfinished'
+    uses: ./.github/workflows/stage.yml
+    with: { state: state-11, source: state-10 }
+  stage-12:
+    needs: stage-11
+    if: needs.stage-11.outputs.result == 'unfinished'
+    uses: ./.github/workflows/stage.yml
+    with: { state: state-12, source: state-11 }
