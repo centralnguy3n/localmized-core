@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
-ROOT = Path(r"C:\core")
+ROOT = Path(r"D:\core")
 SOURCE = ROOT / "src"
 OUTPUT = SOURCE / "out" / "Core"
 TOOLS = ROOT / "depot_tools"
