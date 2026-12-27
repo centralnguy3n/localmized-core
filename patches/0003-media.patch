@@ -1,0 +1,121 @@
+diff --git a/third_party/blink/common/localmized/identity.cc b/third_party/blink/common/localmized/identity.cc
+index 0c524d0..a2c7b2f 100644
+--- a/third_party/blink/common/localmized/identity.cc
++++ b/third_party/blink/common/localmized/identity.cc
+@@ -46,6 +46,7 @@ Card ReadCard(const base::DictValue& values) {
+   card.smallest_group = values.FindInt("smallest_group");
+   card.largest_group = values.FindInt("largest_group");
+   card.lacking = ReadNames(values, "lacking");
++  card.av1 = values.FindBool("av1");
+   return card;
+ }
+ 
+diff --git a/third_party/blink/public/common/localmized/identity.h b/third_party/blink/public/common/localmized/identity.h
+index 1ae2629..94da24d 100644
+--- a/third_party/blink/public/common/localmized/identity.h
++++ b/third_party/blink/public/common/localmized/identity.h
+@@ -33,6 +33,7 @@ struct BLINK_COMMON_EXPORT Card {
+   std::optional<int> smallest_group;
+   std::optional<int> largest_group;
+   std::vector<std::string> lacking;
++  std::optional<bool> av1;
+ };
+ 
+ struct BLINK_COMMON_EXPORT Identity {
+diff --git a/third_party/blink/renderer/modules/media_capabilities/media_capabilities.cc b/third_party/blink/renderer/modules/media_capabilities/media_capabilities.cc
+index 20f4e5a..9d3c425 100644
+--- a/third_party/blink/renderer/modules/media_capabilities/media_capabilities.cc
++++ b/third_party/blink/renderer/modules/media_capabilities/media_capabilities.cc
+@@ -26,6 +26,7 @@
+ #include "media/mojo/mojom/media_types.mojom-blink.h"
+ #include "media/video/gpu_video_accelerator_factories.h"
+ #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"
++#include "third_party/blink/public/common/localmized/identity.h"
+ #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-blink.h"
+ #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
+ #include "third_party/blink/public/platform/platform.h"
+@@ -789,6 +790,15 @@ bool IsDolbyVisionVideoCodec(const String& video_codec_str) {
+ }
+ #endif  // BUILDFLAG(ENABLE_PLATFORM_ENCRYPTED_DOLBY_VISION)
+ 
++std::optional<bool> CardAv1(const VideoConfiguration* video) {
++  const String& type = video->contentType();
++  if (type.FindIgnoringAsciiCase("av1") == String::npos &&
++      type.FindIgnoringAsciiCase("av01") == String::npos) {
++    return std::nullopt;
++  }
++  return localmized::GetIdentity().card.av1;
++}
++
+ void RecordTimedOut(MediaCapabilities::QueryType query_type, bool timed_out) {
+   switch (query_type) {
+     case MediaCapabilities::QueryType::kDecoding:
+@@ -927,6 +937,7 @@ ScriptPromise<MediaCapabilitiesDecodingInfo> MediaCapabilities::decodingInfo(
+         pending_cb_map_.at(callback_id)->is_builtin_video_codec =
+             handler->IsSoftwareDecoderSupported(
+                 *sdp_video_format, spatial_scalability, video_resolution);
++        pending_cb_map_.at(callback_id)->card_av1 = CardAv1(config->video());
+       }
+       media::mojom::blink::WebrtcPredictionFeaturesPtr features =
+           media::mojom::blink::WebrtcPredictionFeatures::New(
+@@ -1446,6 +1457,7 @@ void MediaCapabilities::GetPerfInfo(
+ 
+   const int callback_id = InsertCallbackAndScheduleTimeout(
+       resolver, access, request_time, QueryType::kDecoding);
++  pending_cb_map_.at(callback_id)->card_av1 = CardAv1(video_config);
+ 
+   media::mojom::blink::PredictionFeaturesPtr features =
+       media::mojom::blink::PredictionFeatures::New(
+@@ -1583,6 +1595,8 @@ void MediaCapabilities::ResolveCallbackIfReady(int callback_id) {
+     info->setPowerEfficient(*pending_cb->db_is_power_efficient);
+   }
+ 
++  info->setPowerEfficient(pending_cb->IsPowerEfficient(info->supported(),
++                                                       info->powerEfficient()));
+   info->setSmooth(*pending_cb->db_is_smooth);
+ 
+   const base::TimeDelta process_time =
+@@ -1723,7 +1737,8 @@ void MediaCapabilities::ResolveWebrtcCallback(int callback_id,
+     CHECK_EQ(pending_cb->query_type, QueryType::kWebrtcDecoding);
+     auto* info = MediaCapabilitiesDecodingInfo::Create();
+     info->setSupported(is_supported);
+-    info->setPowerEfficient(is_power_efficient);
++    info->setPowerEfficient(
++        pending_cb->IsPowerEfficient(is_supported, is_power_efficient));
+     info->setSmooth(is_smooth);
+     pending_cb->resolver->DowncastTo<MediaCapabilitiesDecodingInfo>()->Resolve(
+         info);
+@@ -1780,6 +1795,8 @@ void MediaCapabilities::OnCallbackTimeout(int callback_id) {
+   }
+ 
+   info->setSupported(supported);
++  info->setPowerEfficient(
++      pending_cb->IsPowerEfficient(supported, info->powerEfficient()));
+   info->setSmooth(pending_cb->db_is_smooth.value_or(false));
+ 
+   pending_cb->resolver->DowncastTo<MediaCapabilitiesDecodingInfo>()->Resolve(
+diff --git a/third_party/blink/renderer/modules/media_capabilities/media_capabilities.h b/third_party/blink/renderer/modules/media_capabilities/media_capabilities.h
+index 2d9f523..5658c95 100644
+--- a/third_party/blink/renderer/modules/media_capabilities/media_capabilities.h
++++ b/third_party/blink/renderer/modules/media_capabilities/media_capabilities.h
+@@ -157,6 +157,7 @@ class MODULES_EXPORT MediaCapabilities final
+     std::optional<bool> db_is_power_efficient;
+     std::optional<bool> is_gpu_factories_supported;
+     std::optional<bool> is_builtin_video_codec;
++    std::optional<bool> card_av1;
+     base::TimeTicks request_time;
+     QueryType query_type;
+ 
+@@ -164,6 +165,12 @@ class MODULES_EXPORT MediaCapabilities final
+       return query_type == QueryType::kWebrtcDecoding ||
+              query_type == QueryType::kWebrtcEncoding;
+     }
++
++    bool IsPowerEfficient(bool supported, bool power_efficient) const {
++      return card_av1 ? *card_av1 &&
++                            (power_efficient || (supported && !IsWebrtc()))
++                      : power_efficient;
++    }
+   };
+ 
+   FRIEND_TEST_ALL_PREFIXES(MediaCapabilitiesWebrtcTests,
