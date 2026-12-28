@@ -7,6 +7,7 @@ import stat
 import subprocess
 import sys
 import time
+import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
@@ -123,6 +124,22 @@ def compile_until(deadline, *targets):
         return "unfinished"
 
 
+def runtime_files(folder, listed):
+    root = folder.resolve()
+    files = set()
+    for line in listed:
+        path = (root / line.strip()).resolve()
+        if path == root or not path.is_relative_to(root):
+            continue
+        for item in path.rglob("*") if path.is_dir() else [path]:
+            if item.suffix.lower() == ".pdb" or item.is_dir():
+                continue
+            if not item.is_file() or not item.resolve().is_relative_to(root):
+                raise ValueError(f"Invalid runtime file: {item}")
+            files.add(item.relative_to(root))
+    return sorted(files)
+
+
 def package():
     listed = subprocess.run(
         [str(SOURCE / "buildtools" / "win" / "gn.exe"), "desc", str(OUTPUT), "//chrome:chrome", "runtime_deps"],
@@ -131,11 +148,17 @@ def package():
         check=True,
         capture_output=True,
         text=True,
-    ).stdout.split()
-    files = [name.removeprefix("./") for name in listed if not name.endswith(".pdb") and not name.startswith("../")]
-    names = ROOT / "files.txt"
-    names.write_text("\n".join(files))
-    run("7z", "a", "-tzip", "-mx=7", "-bso0", PACKAGE, f"@{names}", folder=OUTPUT)
+    ).stdout.splitlines()
+    files = runtime_files(OUTPUT, listed)
+    with zipfile.ZipFile(PACKAGE, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name in files:
+            archive.write(OUTPUT / name, name.as_posix())
+    with zipfile.ZipFile(PACKAGE) as archive:
+        for required in ("chrome.exe", "chrome.dll"):
+            archive.getinfo(required)
+        bad = archive.testzip()
+        if bad:
+            raise ValueError(f"Corrupt package entry: {bad}")
     print(f"Package: {PACKAGE.stat().st_size >> 20} MB", flush=True)
 
 
@@ -167,7 +190,12 @@ def stage(minutes):
     if result == "finished":
         result = compile_until(deadline, "chrome")
     if result == "finished":
-        package()
+        try:
+            package()
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            result = "failed"
     free()
     save()
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
