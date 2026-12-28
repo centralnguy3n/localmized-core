@@ -5,6 +5,12 @@ Build recipe for the Chromium core of LocalMized on Windows x64.
 The repository holds only build settings and scripts. Chromium itself is fetched from
 https://chromium.googlesource.com at the commit in `version.json` and stays under its own license.
 
+To resume an interrupted build, open the earlier Actions run and find the latest
+completed checkpoint under **Artifacts**. In the **core** workflow, set `run` to
+the numeric ID after `/actions/runs/` in that run's URL and `source` to the exact
+artifact name (for example, `state-6`). If the last stage failed before uploading
+its checkpoint, choose the preceding stage's artifact.
+
 - `args.gn`: build settings
 - `patches`: the changes to Chromium
 - `tools/core.py`: fetches the source, applies the patches, builds until the time limit and saves the state
