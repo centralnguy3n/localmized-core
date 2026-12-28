@@ -2,6 +2,11 @@ name: core
 on:
   workflow_dispatch:
     inputs:
+      mode:
+        description: Build or resume, repackage a completed checkpoint, or run tests only
+        type: choice
+        options: [build, package, check]
+        default: build
       run:
         description: Number of the run to continue, empty to start from the source
         type: string
@@ -16,7 +21,7 @@ permissions:
 jobs:
   stage-1:
     uses: ./.github/workflows/stage.yml
-    with: { state: state-1, source: "${{ inputs.source }}", run: "${{ inputs.run }}" }
+    with: { mode: "${{ inputs.mode }}", state: state-1, source: "${{ inputs.source }}", run: "${{ inputs.run }}" }
   stage-2:
     needs: stage-1
     if: needs.stage-1.outputs.result == 'unfinished'

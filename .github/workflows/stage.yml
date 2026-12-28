@@ -2,6 +2,9 @@ name: stage
 on:
   workflow_call:
     inputs:
+      mode:
+        type: string
+        default: build
       state:
         type: string
         required: true
@@ -37,13 +40,32 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
+      - name: Test build helpers and validate inputs
+        env:
+          MODE: ${{ inputs.mode }}
+          SOURCE_STATE: ${{ inputs.source }}
+          SOURCE_RUN: ${{ inputs.run }}
+        shell: pwsh
+        run: |
+          if ($env:MODE -notin 'check','build','package') { throw 'Unknown mode' }
+          if ($env:SOURCE_STATE -and $env:SOURCE_STATE -notmatch '^state-[0-9]+$') { throw 'Invalid state' }
+          if ($env:SOURCE_RUN -and ($env:SOURCE_RUN -notmatch '^[0-9]+$' -or !$env:SOURCE_STATE)) { throw 'Expected run number and state' }
+          if ($env:MODE -eq 'package' -and !$env:SOURCE_RUN) { throw 'Package mode needs a completed run and state' }
+          python -m unittest discover -s tools -v
+      - name: Exercise the startup test with the runner's installed Chrome
+        if: inputs.mode == 'check'
+        shell: pwsh
+        run: |
+          $env:TEST_BROWSER = Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'
+          python -c "import os; from tools.core import smoke; smoke(os.environ['TEST_BROWSER'])"
       - name: Install Windows SDK 10.0.28000.0
+        if: inputs.mode == 'build'
         shell: pwsh
         run: |
           $kit = 'C:\Program Files (x86)\Windows Kits\10'
           if (-not (Test-Path "$kit\Include\10.0.28000.0\um")) {
             $setup = "$env:RUNNER_TEMP\winsdksetup.exe"
-            Invoke-WebRequest 'https://download.microsoft.com/download/38ab8f6d-3676-4860-ae84-3361308b9d7f/KIT_BUNDLE_WINDOWSSDK_MEDIACREATION/winsdksetup.exe' -OutFile $setup
+            Invoke-WebRequest -MaximumRetryCount 2 -RetryIntervalSec 15 -TimeoutSec 180 'https://download.microsoft.com/download/38ab8f6d-3676-4860-ae84-3361308b9d7f/KIT_BUNDLE_WINDOWSSDK_MEDIACREATION/winsdksetup.exe' -OutFile $setup
             $signed = Get-AuthenticodeSignature $setup
             if ($signed.Status -ne 'Valid' -or $signed.SignerCertificate.Subject -notlike '*O=Microsoft Corporation*') { throw 'The SDK installer is not signed by Microsoft.' }
             $list = '/features OptionId.DesktopCPPx64 OptionId.DesktopCPPx86 OptionId.DesktopCPPArm64 OptionId.WindowsDesktopDebuggers OptionId.UWPCPP OptionId.SigningTools /q /norestart /ceip off'
@@ -52,7 +74,38 @@ jobs:
           }
           if (-not (Test-Path "$kit\Include\10.0.28000.0\um")) { throw 'Windows SDK 10.0.28000.0 is missing.' }
           if (-not (Test-Path "$kit\Debuggers\x64\dbghelp.dll")) { throw 'The debugging tools are missing.' }
-      - if: inputs.source
+      - id: download1
+        if: inputs.source && inputs.mode != 'check'
+        timeout-minutes: 30
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.source }}
+          path: D:\
+          run-id: ${{ inputs.run || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Back off before download attempt 2
+        if: steps.download1.outcome == 'failure'
+        shell: pwsh
+        run: Start-Sleep -Seconds 15
+      - id: download2
+        if: steps.download1.outcome == 'failure'
+        timeout-minutes: 30
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.source }}
+          path: D:\
+          run-id: ${{ inputs.run || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Back off before download attempt 3
+        if: steps.download2.outcome == 'failure'
+        shell: pwsh
+        run: Start-Sleep -Seconds 30
+      - id: download3
+        if: steps.download2.outcome == 'failure'
+        timeout-minutes: 30
+        continue-on-error: false
         uses: actions/download-artifact@v8
         with:
           name: ${{ inputs.source }}
@@ -60,16 +113,34 @@ jobs:
           run-id: ${{ inputs.run || github.run_id }}
           github-token: ${{ github.token }}
       - id: build
-        shell: pwsh
-        run: python tools/core.py --minutes 120
-      - uses: actions/upload-artifact@v7
+        name: Compile and save checkpoint
+        if: inputs.mode == 'build'
+        env:
+          CHECKPOINT: ${{ inputs.source }}
+        run: python tools/core.py build --minutes 120
+      - name: Upload checkpoint before packaging
+        if: inputs.mode == 'build'
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.state }}
           path: D:\state.zip
           compression-level: 0
           retention-days: ${{ steps.build.outputs.result == 'finished' && 60 || 5 }}
           if-no-files-found: error
-      - if: steps.build.outputs.result == 'finished'
+      - name: Report compilation failure
+        if: steps.build.outputs.result == 'failed'
+        run: throw 'Compiler failed. Checkpoint uploaded.'
+      - name: Restore completed checkpoint without compiling
+        if: inputs.mode == 'package'
+        run: python tools/core.py restore
+      - name: Package and verify ZIP
+        if: inputs.mode == 'package' || steps.build.outputs.result == 'finished'
+        run: python tools/core.py package
+      - name: Test browser startup from extracted ZIP
+        if: inputs.mode == 'package' || steps.build.outputs.result == 'finished'
+        run: python tools/core.py smoke
+      - name: Upload tested Chromium
+        if: inputs.mode == 'package' || steps.build.outputs.result == 'finished'
         uses: actions/upload-artifact@v7
         with:
           name: chromium
@@ -77,8 +148,3 @@ jobs:
           compression-level: 0
           retention-days: 60
           if-no-files-found: error
-      - if: steps.build.outputs.result == 'failed'
-        shell: bash
-        run: |
-          echo "The compiler reported errors. The state is saved as ${{ inputs.state }}."
-          exit 1
