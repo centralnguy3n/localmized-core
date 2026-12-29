@@ -24,6 +24,7 @@ PACKAGE = ROOT.parent / "chromium.zip"
 APPLIED = ROOT / "applied"
 PATCHES = HERE / "patches"
 SEVEN_ZIP_WARNING = 1
+BUILD_ONLY = ("gen", "pyproto", "initialexe")
 
 SOLUTIONS = """solutions = [{
   "name": "src",
@@ -136,7 +137,7 @@ def runtime_files(folder, listed):
     files = set()
     for line in listed:
         path = (root / line.strip()).resolve()
-        if path == root or not path.is_relative_to(root):
+        if path == root or not path.is_relative_to(root) or path.relative_to(root).parts[0] in BUILD_ONLY:
             continue
         for item in path.rglob("*") if path.is_dir() else [path]:
             if item.suffix.lower() == ".pdb" or item.is_dir():

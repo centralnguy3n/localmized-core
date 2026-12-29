@@ -75,7 +75,7 @@ class BuildTests(unittest.TestCase):
             file.write_bytes(b"test")
         with patch.object(core.subprocess, "run") as command:
             command.return_value.stdout = "\n".join(names + [
-                "./angledata/", "./chrome.exe", "../external", "foo.pdb"])
+                "./angledata/", "./chrome.exe", "../external", "foo.pdb", "gen/a.js"])
             core.package()
         with zipfile.ZipFile(core.PACKAGE) as archive:
             self.assertCountEqual(names, archive.namelist())
