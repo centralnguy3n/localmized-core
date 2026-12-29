@@ -1,0 +1,81 @@
+import os
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+import core
+
+
+class BuildTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.enterContext(patch.multiple(
+            core, ROOT=self.root, STATE=self.root / "state.zip",
+            PACKAGE=self.root / "chromium.zip", OUTPUT=self.root / "out",
+        ))
+        core.OUTPUT.mkdir()
+
+    def test_low_space(self):
+        with patch.object(core.shutil, "disk_usage") as usage:
+            usage.return_value.free = 999
+            with self.assertRaisesRegex(RuntimeError, "Insufficient"):
+                core.free(1000)
+
+    def test_invalid_checkpoint(self):
+        core.STATE.write_bytes(b"broken")
+        with patch.object(core, "run") as run:
+            with self.assertRaises(zipfile.BadZipFile):
+                core.restore()
+            run.assert_not_called()
+            self.assertTrue(core.STATE.exists())
+
+    def test_restore_space(self):
+        with zipfile.ZipFile(core.STATE, "w") as archive:
+            archive.writestr("large", b"12345")
+        with patch.object(core, "free") as free, patch.object(core, "run"):
+            core.restore()
+            free.assert_called_once_with(core.GIB + 5)
+
+    def test_package(self):
+        names = ["chrome.exe", "chrome.dll", "angledata/VkICD_mock_icd.json", "a b.dat"]
+        for name in names:
+            file = core.OUTPUT / name
+            file.parent.mkdir(exist_ok=True)
+            file.write_bytes(b"test")
+        with patch.object(core.subprocess, "run") as command:
+            command.return_value.stdout = "\n".join(names + [
+                "./angledata/", "./chrome.exe", "../external", "foo.pdb"])
+            core.package()
+        with zipfile.ZipFile(core.PACKAGE) as archive:
+            self.assertCountEqual(names, archive.namelist())
+
+    def test_incomplete(self):
+        (self.root / "compile-result.txt").write_text("unfinished")
+        with patch.object(core.sys, "argv", ["core.py", "package"]):
+            with self.assertRaisesRegex(SystemExit, "Incomplete"):
+                core.main()
+
+    def test_smoke_requires_render(self):
+        with zipfile.ZipFile(core.PACKAGE, "w") as archive:
+            archive.writestr("chrome.exe", b"test")
+        with patch.object(core, "free"), patch.object(core.subprocess, "run") as command:
+            command.return_value.stdout = b""
+            with self.assertRaisesRegex(RuntimeError, "render"):
+                core.smoke()
+            command.return_value.stdout = b"<title>core-started</title>"
+            core.smoke()
+
+    def test_build_saves_without_packaging(self):
+        output = self.root / "output"
+        with patch.dict(os.environ, STARTED="0", CHECKPOINT="", GITHUB_OUTPUT=str(output)):
+            for func in ("free", "fetch", "patch", "configure", "save", "package"):
+                self.enterContext(patch.object(core, func))
+            with patch.object(core, "compile_until", return_value="finished"):
+                core.stage(120)
+            core.save.assert_called_once()
+            core.package.assert_not_called()
+            self.assertEqual(output.read_text().strip(), "result=finished")

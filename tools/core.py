@@ -6,7 +6,9 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
+import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
@@ -123,6 +125,22 @@ def compile_until(deadline, *targets):
         return "unfinished"
 
 
+def runtime_files(folder, listed):
+    root = folder.resolve()
+    files = set()
+    for line in listed:
+        path = (root / line.strip()).resolve()
+        if path == root or not path.is_relative_to(root):
+            continue
+        for item in path.rglob("*") if path.is_dir() else [path]:
+            if item.suffix.lower() == ".pdb" or item.is_dir():
+                continue
+            if not item.is_file() or not item.resolve().is_relative_to(root):
+                raise ValueError(f"Invalid runtime file: {item}")
+            files.add(item.relative_to(root))
+    return sorted(files)
+
+
 def package():
     listed = subprocess.run(
         [str(SOURCE / "buildtools" / "win" / "gn.exe"), "desc", str(OUTPUT), "//chrome:chrome", "runtime_deps"],
@@ -131,16 +149,55 @@ def package():
         check=True,
         capture_output=True,
         text=True,
-    ).stdout.split()
-    files = [name.removeprefix("./") for name in listed if not name.endswith(".pdb") and not name.startswith("../")]
-    names = ROOT / "files.txt"
-    names.write_text("\n".join(files))
-    run("7z", "a", "-tzip", "-mx=7", "-bso0", PACKAGE, f"@{names}", folder=OUTPUT)
+    ).stdout.splitlines()
+    files = runtime_files(OUTPUT, listed)
+    with zipfile.ZipFile(PACKAGE, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name in files:
+            archive.write(OUTPUT / name, name.as_posix())
+    with zipfile.ZipFile(PACKAGE) as archive:
+        for required in ("chrome.exe", "chrome.dll"):
+            archive.getinfo(required)
+        bad = archive.testzip()
+        if bad:
+            raise ValueError(f"Corrupt package entry: {bad}")
     print(f"Package: {PACKAGE.stat().st_size >> 20} MB", flush=True)
 
 
-def free():
-    print(f"Free: {shutil.disk_usage(ROOT.anchor).free >> 30} GB", flush=True)
+GIB = 1 << 30
+
+
+def free(required=0, location=ROOT.anchor):
+    available = shutil.disk_usage(location).free
+    print(f"{location}: {available / GIB:.2f} GiB free, need {required / GIB:.2f}", flush=True)
+    if available < required:
+        raise RuntimeError("Insufficient disk space. Keep the previous checkpoint.")
+
+
+def restore():
+    with zipfile.ZipFile(STATE) as archive:
+        expanded = sum(entry.file_size for entry in archive.infolist())
+    free(expanded + GIB)
+    run("7z", "x", STATE, f"-o{ROOT.anchor}", "-y", "-bso0", folder=ROOT.anchor)
+    STATE.unlink()
+
+
+def smoke(installed=None):
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        folder = Path(tmp)
+        if installed is None:
+            with zipfile.ZipFile(PACKAGE) as archive:
+                free(sum(entry.file_size for entry in archive.infolist()) + GIB, folder)
+                archive.extractall(folder)
+            installed = folder / "chrome.exe"
+        result = subprocess.run(
+            [str(installed), "--headless", "--no-first-run",
+             "--disable-background-networking", f"--user-data-dir={folder / 'test-profile'}",
+             "--dump-dom", "data:text/html,<title>core-started</title>"],
+            stdout=subprocess.PIPE, timeout=90, check=True, cwd=folder,
+        )
+        if b"<title>core-started</title>" not in result.stdout:
+            raise RuntimeError("Packaged Chromium failed to render the test page")
+        print(f"{installed} rendered the offline test page.")
 
 
 def save():
@@ -155,19 +212,20 @@ def save():
 def stage(minutes):
     deadline = float(os.environ["STARTED"]) + minutes * 60
     free()
-    if STATE.exists():
-        run("7z", "x", STATE, f"-o{ROOT.anchor}", "-y", "-bso0", folder=ROOT.anchor)
-        STATE.unlink()
+    if os.environ.get("CHECKPOINT"):
+        previous = STATE.stat().st_size
+        restore()
     else:
+        previous = 0
+        free(30 * GIB)
         fetch()
-    free()
+    free(previous + 5 * GIB)
     patch()
     configure()
     result = compile_until(deadline, *[f"../../{name}^" for name in patched_sources()])
     if result == "finished":
         result = compile_until(deadline, "chrome")
-    if result == "finished":
-        package()
+    (ROOT / "compile-result.txt").write_text(result)
     free()
     save()
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
@@ -176,8 +234,21 @@ def stage(minutes):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--minutes", type=int, required=True)
-    stage(parser.parse_args().minutes)
+    parser.add_argument("operation", choices=["build", "restore", "package", "smoke"])
+    parser.add_argument("--minutes", type=int, default=120)
+    args = parser.parse_args()
+    if args.operation == "build":
+        stage(args.minutes)
+    elif args.operation == "restore":
+        restore()
+    elif args.operation == "package":
+        marker = ROOT / "compile-result.txt"
+        if marker.exists() and marker.read_text().strip() != "finished":
+            sys.exit("Incomplete checkpoint. Resume the build first.")
+        free(2 * GIB)
+        package()
+    else:
+        smoke()
 
 
 if __name__ == "__main__":
