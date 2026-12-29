@@ -21,7 +21,7 @@ index 7fd53eb..c8d8619 100644
  
  // static
 diff --git a/third_party/blink/common/localmized/identity.cc b/third_party/blink/common/localmized/identity.cc
-index a2c7b2f..1a49fe5 100644
+index a2c7b2f..90ee835 100644
 --- a/third_party/blink/common/localmized/identity.cc
 +++ b/third_party/blink/common/localmized/identity.cc
 @@ -50,6 +50,25 @@ Card ReadCard(const base::DictValue& values) {
@@ -36,7 +36,7 @@ index a2c7b2f..1a49fe5 100644
 +  if (*devices == "masked") {
 +    return Devices::kMasked;
 +  }
-+  CHECK_EQ(*devices, "hidden");
++  CHECK(*devices == "hidden");
 +  return Devices::kHidden;
 +}
 +
