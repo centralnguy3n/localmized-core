@@ -43,4 +43,5 @@ Optional; a value that is left out stays real:
 | `place` | `latitude`, `longitude`, `accuracy` in metres; the site still asks for permission |
 | `devices` | `real`, `masked` (one microphone, camera and speaker until permission is given) or `hidden` |
 | `bluetooth_off`, `webrtc_off` | true turns the feature off |
+| `touch_off` | true shows a PC with a mouse and without a touch screen |
 | `closed_ports` | Ports of this PC that web pages may not reach |

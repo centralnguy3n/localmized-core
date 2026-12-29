@@ -206,6 +206,7 @@ PROBE = """<!DOCTYPE html><div id=box style="width:100px;height:50px"></div><scr
   await note("offset", () => new Date(Date.UTC(2026, 0, 1)).getTimezoneOffset());
   await note("rect", () => box.getBoundingClientRect().width);
   await note("devices", async () => (await navigator.mediaDevices.enumerateDevices()).length);
+  await note("touch", () => [navigator.maxTouchPoints, "ontouchstart" in window, matchMedia("(any-pointer: coarse)").matches, matchMedia("(pointer: fine) and (hover: hover)").matches]);
   await note("webrtc", () => typeof new RTCPeerConnection());
   await note("audio", async () => {
     const context = new OfflineAudioContext(1, 5000, 44100);
@@ -233,6 +234,7 @@ IDENTITY = {
     "audio": True,
     "rects": True,
     "webrtc_off": True,
+    "touch_off": True,
     "devices": "masked",
     "cores": 6,
     "memory_gb": 4,
@@ -293,6 +295,7 @@ def check_identity(browser, folder):
         "timezone": IDENTITY["timezone"],
         "offset": 300,
         "devices": 3,
+        "touch": [0, False, False, True],
         "webrtc": "NotSupportedError",
         "worker": [IDENTITY["cores"], IDENTITY["timezone"]],
     }

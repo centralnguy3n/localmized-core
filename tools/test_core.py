@@ -103,7 +103,7 @@ class BuildTests(unittest.TestCase):
         changed = {
             "cores": 6, "memory_gb": 4, "display": list(display.values()), "device_width": True,
             "timezone": "America/New_York", "offset": 300, "devices": 3, "webrtc": "NotSupportedError",
-            "worker": [6, "America/New_York"], "rect": 100.0001, "audio": 2000.001,
+            "touch": [0, False, False, True], "worker": [6, "America/New_York"], "rect": 100.0001, "audio": 2000.001,
         }
         with patch.object(core, "probe", side_effect=[real, changed]):
             core.check_identity("chrome.exe", self.root)
