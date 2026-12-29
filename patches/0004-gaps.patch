@@ -88,7 +88,7 @@ index 8d44bf2..af6bf96 100644
  
    // We can't submit empty CompositorFrames, but contexts not always obeys it
 diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
-index 3cd677a..1f8be2c 100644
+index 3cd677a..35f2f9c 100644
 --- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
 +++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
 @@ -1310,6 +1310,7 @@ bool BaseRenderingContext2D::IsGraphite() const {
@@ -99,6 +99,15 @@ index 3cd677a..1f8be2c 100644
    if (!OriginClean()) {
      // Flush the clear canvas immediately if canvas is tainted to
      // preventively block non-CORS data exfiltration.
+@@ -1688,7 +1689,7 @@ ImageData* BaseRenderingContext2D::getImageDataInternal(
+       DCHECK(!bounds.intersect(SkIRect::MakeXYWH(sx, sy, sw, sh)));
+     }
+     if (GetCanvasRenderingContextHost()->RenderingContext()->HasNoise()) {
+-      localmized::AddNoise(*snapshot, image_data_pixmap, sx, sy);
++      localmized::AddNoise(*snapshot, image_data->GetSkPixmap(), sx, sy);
+     }
+   }
+ 
 @@ -1819,8 +1820,11 @@ void BaseRenderingContext2D::PutByteArray(const SkPixmap& source,
      info = info.makeAlphaType(kUnpremul_SkAlphaType);
    }
@@ -519,10 +528,18 @@ index 5b338b4..2dd5070 100644
  
    bool has_ever_been_bound_;
 diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
-index 69672eb..4a9b09a 100644
+index 69672eb..f525d35 100644
 --- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
 +++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
-@@ -892,7 +892,7 @@ ImageBitmap* WebGLRenderingContextBase::TransferToImageBitmapBase(
+@@ -170,6 +170,7 @@
+ #include "third_party/blink/renderer/platform/wtf/text/string_utf8_adaptor.h"
+ #include "third_party/skia/include/core/SkColorType.h"
+ #include "third_party/skia/include/core/SkImage.h"
++#include "third_party/skia/include/core/SkPixmap.h"
+ #include "third_party/skia/include/gpu/ganesh/GrTypes.h"
+ #include "ui/gfx/geometry/size.h"
+ 
+@@ -892,7 +893,7 @@ ImageBitmap* WebGLRenderingContextBase::TransferToImageBitmapBase(
      return nullptr;
    }
  
@@ -531,7 +548,7 @@ index 69672eb..4a9b09a 100644
  
    // Per spec, the drawing buffer must be cleared after transferToImageBitmap(),
    // regardless of preserveDrawingBuffer.
-@@ -1782,7 +1782,7 @@ void WebGLRenderingContextBase::MarkContextChanged(
+@@ -1782,7 +1783,7 @@ void WebGLRenderingContextBase::MarkContextChanged(
    }
  
    if (draw_type != CanvasPerformanceMonitor::DrawType::kOther) {
@@ -540,7 +557,7 @@ index 69672eb..4a9b09a 100644
    }
  
    // Regardless of whether dirty propagations are optimized away, any contents
-@@ -4583,6 +4583,10 @@ ScriptValue WebGLRenderingContextBase::getRenderbufferParameter(
+@@ -4583,6 +4584,10 @@ ScriptValue WebGLRenderingContextBase::getRenderbufferParameter(
      case GL_RENDERBUFFER_DEPTH_SIZE:
      case GL_RENDERBUFFER_STENCIL_SIZE:
        ContextGL()->GetRenderbufferParameteriv(target, pname, &value);
@@ -551,7 +568,7 @@ index 69672eb..4a9b09a 100644
        return WebGLAny(script_state, value);
      case GL_RENDERBUFFER_INTERNAL_FORMAT:
        return WebGLAny(script_state, renderbuffer_binding_->InternalFormat());
-@@ -5503,14 +5507,43 @@ void WebGLRenderingContextBase::ReadPixelsHelper(GLint x,
+@@ -5503,14 +5508,44 @@ void WebGLRenderingContextBase::ReadPixelsHelper(GLint x,
      }
      ContextGL()->ReadPixels(x, y, width, height, format, type, data);
    }
@@ -577,9 +594,10 @@ index 69672eb..4a9b09a 100644
 +      return;
 +    }
 +    const PaintImage paint_image = image->PaintImageForCurrentFrame();
-+    paint_image.readPixels(paint_image.GetSkImageInfo().makeWH(width, height),
-+                           UNSAFE_TODO(data + skip), row_length * 4 + padding,
-+                           x, y);
++    paint_image.readPixels(
++        SkPixmap(paint_image.GetSkImageInfo().makeWH(width, height),
++                 UNSAFE_TODO(data + skip), row_length * 4 + padding),
++        x, y);
 +  }
 +}
 +
@@ -602,7 +620,7 @@ index 69672eb..4a9b09a 100644
  }
  
  void WebGLRenderingContextBase::RenderbufferStorageImpl(
-@@ -6566,6 +6599,7 @@ void WebGLRenderingContextBase::TexImageHelperCanvasRenderingContextHost(
+@@ -6566,6 +6601,7 @@ void WebGLRenderingContextBase::TexImageHelperCanvasRenderingContextHost(
    if (auto* source_canvas_webgl_context = DynamicTo<WebGLRenderingContextBase>(
            context_host->RenderingContext())) {
      if (CanUseTexImageViaGPU(params) &&
@@ -610,7 +628,7 @@ index 69672eb..4a9b09a 100644
          source_canvas_webgl_context->drawing_buffer_color_space_ ==
              unpack_color_space_) {
        TexImageViaGPU(params, nullptr, source_canvas_webgl_context);
-@@ -6578,6 +6612,7 @@ void WebGLRenderingContextBase::TexImageHelperCanvasRenderingContextHost(
+@@ -6578,6 +6614,7 @@ void WebGLRenderingContextBase::TexImageHelperCanvasRenderingContextHost(
        &source_image_status, gfx::SizeF(*params.width, *params.height));
    if (source_image_status != kNormalSourceImageStatus)
      return;
@@ -790,10 +808,10 @@ index 4d18ecc..3e8e664 100644
    gpu::SyncToken last_access_sync_token_;
  
 diff --git a/third_party/blink/renderer/platform/graphics/localmized_noise.cc b/third_party/blink/renderer/platform/graphics/localmized_noise.cc
-index 027447f..cba68b6 100644
+index 027447f..e879bb1 100644
 --- a/third_party/blink/renderer/platform/graphics/localmized_noise.cc
 +++ b/third_party/blink/renderer/platform/graphics/localmized_noise.cc
-@@ -4,117 +4,99 @@
+@@ -4,117 +4,96 @@
  
  #include "third_party/blink/renderer/platform/graphics/localmized_noise.h"
  
@@ -904,9 +922,8 @@ index 027447f..cba68b6 100644
    auto pixels = base::HeapArray<uint8_t>::WithSize(info.computeMinByteSize());
    const SkPixmap copy(info, pixels.data(), info.minRowBytes());
 -  if (!source.PaintImageForCurrentFrame().readPixels(
-+  if (source.PaintImageForCurrentFrame().readPixels(
-           info, copy.writable_addr(), copy.rowBytes(), around.x(),
-           around.y())) {
+-          info, copy.writable_addr(), copy.rowBytes(), around.x(),
+-          around.y())) {
 -    return;
 -  }
 -  AddNoise(pixels.as_span(), around.width());
@@ -915,6 +932,8 @@ index 027447f..cba68b6 100644
 -  if (copy.extractSubset(&wanted, inside.makeOffset(-around.x(), -around.y())) &&
 -      target.extractSubset(&written, inside.makeOffset(-x, -y))) {
 -    wanted.readPixels(written);
++  if (source.PaintImageForCurrentFrame().readPixels(
++          copy, around.x(), around.y())) {
 +    CopyNoise(copy, target, around.x() - x, around.y() - y);
    }
  }
@@ -937,13 +956,12 @@ index 027447f..cba68b6 100644
 -                                             : kUnpremul_SkAlphaType);
    sk_sp<SkData> data = SkData::MakeZeroInitialized(info.computeMinByteSize());
    const SkPixmap pixels(info, data->writable_data(), info.minRowBytes());
+-  if (!image.readPixels(info, pixels.writable_addr(), pixels.rowBytes(), 0,
+-                        0)) {
 +  const SkImageInfo rgba = info.makeColorType(kRGBA_8888_SkColorType);
 +  auto original = base::HeapArray<uint8_t>::WithSize(rgba.computeMinByteSize());
 +  const SkPixmap copy(rgba, original.data(), rgba.minRowBytes());
-   if (!image.readPixels(info, pixels.writable_addr(), pixels.rowBytes(), 0,
--                        0)) {
-+                        0) ||
-+      !pixels.readPixels(copy)) {
++  if (!image.readPixels(pixels, 0, 0) || !pixels.readPixels(copy)) {
      return source;
    }
 -  AddNoise(gfx::SkPixmapToWritableSpan(pixels), info.width());
