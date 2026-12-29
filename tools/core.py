@@ -1,4 +1,5 @@
 import argparse
+import base64
 import json
 import os
 import shutil
@@ -7,8 +8,10 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zipfile
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
@@ -188,6 +191,116 @@ def restore():
         raise RuntimeError(f"The checkpoint holds Chromium {saved}, version.json asks for {wanted}. Start a new build.")
 
 
+PROBE = """<!DOCTYPE html><div id=box style="width:100px;height:50px"></div><script>
+(async () => {
+  const seen = {};
+  const note = async (name, read) => {
+    try { seen[name] = await read(); } catch (error) { seen[name] = error.name; }
+  };
+  await note("cores", () => navigator.hardwareConcurrency);
+  await note("memory_gb", () => navigator.deviceMemory);
+  await note("display", () => [screen.width, screen.height, screen.availWidth, screen.availHeight]);
+  await note("device_width", () => matchMedia(`(device-width: ${screen.width}px)`).matches);
+  await note("timezone", () => Intl.DateTimeFormat().resolvedOptions().timeZone);
+  await note("offset", () => new Date(Date.UTC(2026, 0, 1)).getTimezoneOffset());
+  await note("rect", () => box.getBoundingClientRect().width);
+  await note("devices", async () => (await navigator.mediaDevices.enumerateDevices()).length);
+  await note("webrtc", () => typeof new RTCPeerConnection());
+  await note("audio", async () => {
+    const context = new OfflineAudioContext(1, 5000, 44100);
+    const tone = new OscillatorNode(context, {type: "triangle", frequency: 10000});
+    tone.connect(context.destination);
+    tone.start();
+    const heard = (await context.startRendering()).getChannelData(0);
+    return heard.reduce((sum, sample) => sum + Math.abs(sample), 0);
+  });
+  await note("worker", () => new Promise((resolve) => {
+    const code = "postMessage([navigator.hardwareConcurrency, Intl.DateTimeFormat().resolvedOptions().timeZone])";
+    new Worker(URL.createObjectURL(new Blob([code]))).onmessage = (event) => resolve(event.data);
+  }));
+  await fetch("/", {method: "POST", body: JSON.stringify(seen)});
+})();
+</script>"""
+
+IDENTITY = {
+    "seed": 12345,
+    "canvas": True,
+    "webgl_image": True,
+    "battery": True,
+    "fonts": [],
+    "address": "",
+    "audio": True,
+    "rects": True,
+    "webrtc_off": True,
+    "devices": "masked",
+    "cores": 6,
+    "memory_gb": 4,
+    "display": {"width": 1366, "height": 768, "available_width": 1366, "available_height": 728},
+    "timezone": "America/New_York",
+}
+
+
+def probe(browser, folder, *switches):
+    answers = []
+
+    class Page(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(PROBE.encode())
+
+        def do_POST(self):
+            answers.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            self.send_response(200)
+            self.end_headers()
+            answered.set()
+
+        def log_message(self, *_):
+            pass
+
+    answered = threading.Event()
+    with HTTPServer(("127.0.0.1", 0), Page) as server, tempfile.TemporaryDirectory(
+        dir=folder, ignore_cleanup_errors=True
+    ) as profile:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        process = subprocess.Popen(
+            [str(browser), "--headless", "--no-first-run", "--disable-background-networking",
+             f"--user-data-dir={profile}", *switches, f"http://127.0.0.1:{server.server_port}/"],
+        )
+        try:
+            if not answered.wait(60):
+                raise RuntimeError("The test page did not answer within 60 seconds")
+        finally:
+            process.terminate()
+            process.wait(30)
+            server.shutdown()
+    return answers[0]
+
+
+def check_identity(browser, folder):
+    real = probe(browser, folder)
+    text = base64.b64encode(json.dumps(IDENTITY).encode()).decode()
+    changed = probe(browser, folder, f"--localmized-identity={text}")
+    print(f"Real: {real}\nWith identity: {changed}", flush=True)
+    display = IDENTITY["display"]
+    wanted = {
+        "cores": IDENTITY["cores"],
+        "memory_gb": IDENTITY["memory_gb"],
+        "display": [display["width"], display["height"], display["available_width"], display["available_height"]],
+        "device_width": True,
+        "timezone": IDENTITY["timezone"],
+        "offset": 300,
+        "devices": 3,
+        "webrtc": "NotSupportedError",
+        "worker": [IDENTITY["cores"], IDENTITY["timezone"]],
+    }
+    wrong = [name for name, value in wanted.items() if changed[name] != value]
+    wrong += [name for name in ("rect", "audio") if not 0 < abs(changed[name] / real[name] - 1) < 1e-4]
+    if wrong:
+        raise RuntimeError(f"The identity was not applied to: {', '.join(wrong)}")
+
+
 def smoke(installed=None):
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         folder = Path(tmp)
@@ -196,6 +309,7 @@ def smoke(installed=None):
                 free(sum(entry.file_size for entry in archive.infolist()) + GIB, folder)
                 archive.extractall(folder)
             installed = folder / "chrome.exe"
+            check_identity(installed, folder)
         result = subprocess.run(
             [str(installed), "--headless", "--no-first-run",
              "--disable-background-networking", f"--user-data-dir={folder / 'test-profile'}",

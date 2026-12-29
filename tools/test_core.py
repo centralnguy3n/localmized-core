@@ -89,12 +89,27 @@ class BuildTests(unittest.TestCase):
     def test_smoke_requires_render(self):
         with zipfile.ZipFile(core.PACKAGE, "w") as archive:
             archive.writestr("chrome.exe", b"test")
+        self.enterContext(patch.object(core, "check_identity"))
         with patch.object(core, "free"), patch.object(core.subprocess, "run") as command:
             command.return_value.stdout = b""
             with self.assertRaisesRegex(RuntimeError, "render"):
                 core.smoke()
             command.return_value.stdout = b"<title>core-started</title>"
             core.smoke()
+
+    def test_identity_reaches_the_page(self):
+        display = core.IDENTITY["display"]
+        real = {"rect": 100, "audio": 2000.0}
+        changed = {
+            "cores": 6, "memory_gb": 4, "display": list(display.values()), "device_width": True,
+            "timezone": "America/New_York", "offset": 300, "devices": 3, "webrtc": "NotSupportedError",
+            "worker": [6, "America/New_York"], "rect": 100.0001, "audio": 2000.001,
+        }
+        with patch.object(core, "probe", side_effect=[real, changed]):
+            core.check_identity("chrome.exe", self.root)
+        with patch.object(core, "probe", side_effect=[real, changed | {"cores": 12, "rect": 100}]):
+            with self.assertRaisesRegex(RuntimeError, "cores, rect"):
+                core.check_identity("chrome.exe", self.root)
 
     def test_build_saves_without_packaging(self):
         output = self.root / "output"

@@ -1,0 +1,593 @@
+diff --git a/third_party/blink/common/device_memory/approximated_device_memory.cc b/third_party/blink/common/device_memory/approximated_device_memory.cc
+index 7fd53eb..c8d8619 100644
+--- a/third_party/blink/common/device_memory/approximated_device_memory.cc
++++ b/third_party/blink/common/device_memory/approximated_device_memory.cc
+@@ -9,6 +9,7 @@
+ #include "base/feature_list.h"
+ #include "base/system/sys_info.h"
+ #include "third_party/blink/public/common/features.h"
++#include "third_party/blink/public/common/localmized/identity.h"
+ 
+ namespace blink {
+ 
+@@ -27,7 +28,8 @@ void ApproximatedDeviceMemory::Initialize() {
+ 
+ // static
+ float ApproximatedDeviceMemory::GetApproximatedDeviceMemory() {
+-  return approximated_device_memory_gb_;
++  return localmized::GetIdentity().memory_gb.value_or(
++      approximated_device_memory_gb_);
+ }
+ 
+ // static
+diff --git a/third_party/blink/common/localmized/identity.cc b/third_party/blink/common/localmized/identity.cc
+index a2c7b2f..1a49fe5 100644
+--- a/third_party/blink/common/localmized/identity.cc
++++ b/third_party/blink/common/localmized/identity.cc
+@@ -50,6 +50,25 @@ Card ReadCard(const base::DictValue& values) {
+   return card;
+ }
+ 
++Devices ReadDevices(const base::DictValue& values) {
++  const std::string* devices = values.FindString("devices");
++  if (!devices || *devices == "real") {
++    return Devices::kReal;
++  }
++  if (*devices == "masked") {
++    return Devices::kMasked;
++  }
++  CHECK_EQ(*devices, "hidden");
++  return Devices::kHidden;
++}
++
++float GetScale(uint32_t part) {
++  uint32_t mixed = (GetIdentity().seed ^ part) * 0x9E3779B1u;
++  mixed = (mixed ^ (mixed >> 15)) * 0x85EBCA6Bu;
++  mixed ^= mixed >> 13;
++  return 1 + (mixed / 4294967296.0 - 0.5) * 1e-5;
++}
++
+ Identity ReadIdentity() {
+   Identity identity;
+   const base::CommandLine& line = *base::CommandLine::ForCurrentProcess();
+@@ -67,6 +86,32 @@ Identity ReadIdentity() {
+   identity.battery = values->FindBool("battery").value();
+   identity.fonts = ReadNames(*values, "fonts");
+   identity.address = ReadText(*values, "address");
++  identity.audio = values->FindBool("audio").value_or(false);
++  identity.rects = values->FindBool("rects").value_or(false);
++  identity.bluetooth_off = values->FindBool("bluetooth_off").value_or(false);
++  identity.webrtc_off = values->FindBool("webrtc_off").value_or(false);
++  identity.devices = ReadDevices(*values);
++  identity.cores = values->FindInt("cores");
++  identity.memory_gb = values->FindDouble("memory_gb");
++  if (const base::DictValue* display = values->FindDict("display")) {
++    identity.display = Display{display->FindInt("width").value(),
++                               display->FindInt("height").value(),
++                               display->FindInt("available_width").value(),
++                               display->FindInt("available_height").value()};
++  }
++  if (const base::DictValue* place = values->FindDict("place")) {
++    identity.place = Place{place->FindDouble("latitude").value(),
++                           place->FindDouble("longitude").value(),
++                           place->FindDouble("accuracy").value()};
++  }
++  if (const std::string* timezone = values->FindString("timezone")) {
++    identity.timezone = *timezone;
++  }
++  if (const base::ListValue* ports = values->FindList("closed_ports")) {
++    for (const base::Value& port : *ports) {
++      identity.closed_ports.push_back(port.GetInt());
++    }
++  }
+   if (const base::DictValue* card = values->FindDict("card")) {
+     identity.has_card = true;
+     identity.card = ReadCard(*card);
+@@ -95,4 +140,17 @@ bool Lacks(std::string_view feature) {
+   return std::ranges::find(lacking, feature) != lacking.end();
+ }
+ 
++float GetAudioScale() {
++  return GetIdentity().audio ? GetScale(1) : 1;
++}
++
++float GetRectScale() {
++  return GetIdentity().rects ? GetScale(2) : 1;
++}
++
++bool IsPortClosed(int port) {
++  const std::vector<int>& ports = GetIdentity().closed_ports;
++  return std::ranges::find(ports, port) != ports.end();
++}
++
+ }  // namespace blink::localmized
+diff --git a/third_party/blink/public/common/localmized/identity.h b/third_party/blink/public/common/localmized/identity.h
+index 94da24d..23dbd14 100644
+--- a/third_party/blink/public/common/localmized/identity.h
++++ b/third_party/blink/public/common/localmized/identity.h
+@@ -36,6 +36,21 @@ struct BLINK_COMMON_EXPORT Card {
+   std::optional<bool> av1;
+ };
+ 
++struct Place {
++  double latitude;
++  double longitude;
++  double accuracy;
++};
++
++struct Display {
++  int width;
++  int height;
++  int available_width;
++  int available_height;
++};
++
++enum class Devices { kReal, kMasked, kHidden };
++
+ struct BLINK_COMMON_EXPORT Identity {
+   Identity();
+   Identity(const Identity&);
+@@ -49,10 +64,24 @@ struct BLINK_COMMON_EXPORT Identity {
+   Card card;
+   std::vector<std::string> fonts;
+   std::string address;
++  bool audio = false;
++  bool rects = false;
++  bool bluetooth_off = false;
++  bool webrtc_off = false;
++  Devices devices = Devices::kReal;
++  std::optional<int> cores;
++  std::optional<double> memory_gb;
++  std::optional<Display> display;
++  std::optional<Place> place;
++  std::string timezone;
++  std::vector<int> closed_ports;
+ };
+ 
+ BLINK_COMMON_EXPORT const Identity& GetIdentity();
+ BLINK_COMMON_EXPORT bool Lacks(std::string_view feature);
++BLINK_COMMON_EXPORT float GetAudioScale();
++BLINK_COMMON_EXPORT float GetRectScale();
++BLINK_COMMON_EXPORT bool IsPortClosed(int port);
+ 
+ }  // namespace blink::localmized
+ 
+diff --git a/third_party/blink/renderer/core/css/media_values.cc b/third_party/blink/renderer/core/css/media_values.cc
+index 8d4c988..a093b8a 100644
+--- a/third_party/blink/renderer/core/css/media_values.cc
++++ b/third_party/blink/renderer/core/css/media_values.cc
+@@ -5,6 +5,7 @@
+ #include "third_party/blink/renderer/core/css/media_values.h"
+ 
+ #include "third_party/blink/public/common/css/scripting.h"
++#include "third_party/blink/public/common/localmized/identity.h"
+ #include "third_party/blink/renderer/core/css/css_resolution_units.h"
+ #include "third_party/blink/renderer/core/css/css_to_length_conversion_data.h"
+ #include "third_party/blink/renderer/core/css/media_feature_overrides.h"
+@@ -164,6 +165,9 @@ double MediaValues::CalculateDynamicViewportHeight(LocalFrame* frame) {
+ 
+ int MediaValues::CalculateDeviceWidth(LocalFrame* frame) {
+   DCHECK(frame && frame->View() && frame->GetSettings() && frame->GetPage());
++  if (const auto& display = localmized::GetIdentity().display) {
++    return display->width;
++  }
+   const display::ScreenInfo& screen_info =
+       frame->GetPage()->GetChromeClient().GetScreenInfo(*frame);
+   int device_width = screen_info.rect.width();
+@@ -176,6 +180,9 @@ int MediaValues::CalculateDeviceWidth(LocalFrame* frame) {
+ 
+ int MediaValues::CalculateDeviceHeight(LocalFrame* frame) {
+   DCHECK(frame && frame->View() && frame->GetSettings() && frame->GetPage());
++  if (const auto& display = localmized::GetIdentity().display) {
++    return display->height;
++  }
+   const display::ScreenInfo& screen_info =
+       frame->GetPage()->GetChromeClient().GetScreenInfo(*frame);
+   int device_height = screen_info.rect.height();
+diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
+index 96ffb8b..9035ba5 100644
+--- a/third_party/blink/renderer/core/dom/element.cc
++++ b/third_party/blink/renderer/core/dom/element.cc
+@@ -37,6 +37,7 @@
+ #include "cc/input/snap_selection_strategy.h"
+ #include "components/viz/common/surfaces/tracked_element_rects.h"
+ #include "third_party/blink/public/common/features.h"
++#include "third_party/blink/public/common/localmized/identity.h"
+ #include "third_party/blink/public/mojom/scroll/scroll_enums.mojom-blink.h"
+ #include "third_party/blink/public/mojom/scroll/scroll_into_view_params.mojom-blink.h"
+ #include "third_party/blink/public/web/web_autofill_state.h"
+@@ -3517,6 +3518,7 @@ DOMRectList* Element::getClientRects() {
+   for (auto& rect : rects) {
+     GetDocument().AdjustRectForScrollAndAbsoluteZoom(rect,
+                                                      *element_layout_object);
++    rect = gfx::ScaleRect(rect, localmized::GetRectScale());
+   }
+   return MakeGarbageCollected<DOMRectList>(rects);
+ }
+@@ -3614,7 +3616,10 @@ DOMRect* Element::GetBoundingClientRectForBinding() {
+   // TODO(crbug.com/1499981): This should be removed once synchronized scrolling
+   // impact is understood.
+   SyncScrollAttemptHeuristic::DidAccessScrollOffset();
+-  return GetBoundingClientRect();
++  GetDocument().UpdateStyleAndLayoutForNode(this,
++                                            DocumentUpdateReason::kJavaScript);
++  return DOMRect::FromRectF(gfx::ScaleRect(
++      GetBoundingClientRectNoLifecycleUpdate(), localmized::GetRectScale()));
+ }
+ 
+ ContainerQueryList* Element::matchContainer(const String& query,
+diff --git a/third_party/blink/renderer/core/dom/range.cc b/third_party/blink/renderer/core/dom/range.cc
+index 4b6baab..6c5498b 100644
+--- a/third_party/blink/renderer/core/dom/range.cc
++++ b/third_party/blink/renderer/core/dom/range.cc
+@@ -26,6 +26,7 @@
+ #include "third_party/blink/renderer/core/dom/range.h"
+ 
+ #include "base/check.h"
++#include "third_party/blink/public/common/localmized/identity.h"
+ #include "third_party/blink/renderer/core/display_lock/display_lock_document_state.h"
+ #include "third_party/blink/renderer/core/display_lock/display_lock_utilities.h"
+ #include "third_party/blink/renderer/core/dom/character_data.h"
+@@ -1667,6 +1668,9 @@ DOMRectList* Range::getClientRects() const {
+ 
+   Vector<gfx::QuadF> quads;
+   GetBorderAndTextQuads(quads);
++  for (gfx::QuadF& quad : quads) {
++    quad.Scale(localmized::GetRectScale());
++  }
+ 
+   return MakeGarbageCollected<DOMRectList>(quads);
+ }
+@@ -1675,7 +1679,8 @@ DOMRect* Range::getBoundingClientRect() const {
+   // TODO(crbug.com/1499981): This should be removed once synchronized scrolling
+   // impact is understood.
+   SyncScrollAttemptHeuristic::DidAccessScrollOffset();
+-  return DOMRect::FromRectF(BoundingRect());
++  return DOMRect::FromRectF(
++      gfx::ScaleRect(BoundingRect(), localmized::GetRectScale()));
+ }
+ 
+ // TODO(editing-dev): We should make
+diff --git a/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc b/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
+index f5c0db2..0ad8bfc 100644
+--- a/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
++++ b/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
+@@ -5,11 +5,13 @@
+ #include "third_party/blink/renderer/core/frame/navigator_concurrent_hardware.h"
+ 
+ #include "base/system/sys_info.h"
++#include "third_party/blink/public/common/localmized/identity.h"
+ 
+ namespace blink {
+ 
+ unsigned NavigatorConcurrentHardware::hardwareConcurrency() const {
+-  return static_cast<unsigned>(base::SysInfo::NumberOfProcessors());
++  return static_cast<unsigned>(localmized::GetIdentity().cores.value_or(
++      base::SysInfo::NumberOfProcessors()));
+ }
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/frame/screen.cc b/third_party/blink/renderer/core/frame/screen.cc
+index ed50289..403b886 100644
+--- a/third_party/blink/renderer/core/frame/screen.cc
++++ b/third_party/blink/renderer/core/frame/screen.cc
+@@ -30,6 +30,7 @@
+ 
+ #include "base/numerics/safe_conversions.h"
+ #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"
++#include "third_party/blink/public/common/localmized/identity.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/event_target_names.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+@@ -172,6 +173,11 @@ bool Screen::isExtended() const {
+ gfx::Rect Screen::GetRect(bool available) const {
+   if (!DomWindow())
+     return gfx::Rect();
++  if (const auto& display = localmized::GetIdentity().display) {
++    return available ? gfx::Rect(display->available_width,
++                                 display->available_height)
++                     : gfx::Rect(display->width, display->height);
++  }
+   LocalFrame* frame = DomWindow()->GetFrame();
+   const display::ScreenInfo& screen_info = GetScreenInfo();
+   gfx::Rect rect = available ? screen_info.available_rect : screen_info.rect;
+diff --git a/third_party/blink/renderer/core/geolocation/geolocation.cc b/third_party/blink/renderer/core/geolocation/geolocation.cc
+index 73e2732..0d261f4 100644
+--- a/third_party/blink/renderer/core/geolocation/geolocation.cc
++++ b/third_party/blink/renderer/core/geolocation/geolocation.cc
+@@ -34,6 +34,7 @@
+ #include "build/build_config.h"
+ #include "services/device/public/mojom/geoposition.mojom-blink.h"
+ #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"
++#include "third_party/blink/public/common/localmized/identity.h"
+ #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
+ #include "third_party/blink/public/platform/platform.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_accuracy_mode.h"
+@@ -721,11 +722,32 @@ bool Geolocation::EnsureGeolocationConnection() {
+ 
+ void Geolocation::ResetGeolocationConnection() {
+   updating_ = false;
++  place_answer_.Cancel();
+   geolocation_.reset();
+   geolocation_service_.reset();
+ }
+ 
++void Geolocation::AnswerWithPlace() {
++  const localmized::Place& place = *localmized::GetIdentity().place;
++  auto position = device::mojom::blink::Geoposition::New();
++  position->latitude = place.latitude;
++  position->longitude = place.longitude;
++  position->accuracy = place.accuracy;
++  position->timestamp = base::Time::Now();
++  OnPositionUpdated(device::mojom::blink::GeopositionResult::NewPosition(
++      std::move(position)));
++}
++
+ void Geolocation::QueryNextPosition() {
++  if (localmized::GetIdentity().place) {
++    place_answer_ = PostDelayedCancellableTask(
++        *GetExecutionContext()->GetTaskRunner(TaskType::kMiscPlatformAPI),
++        FROM_HERE,
++        blink::BindOnce(&Geolocation::AnswerWithPlace,
++                        WrapWeakPersistent(this)),
++        base::Seconds(1));
++    return;
++  }
+   geolocation_->QueryNextPosition(
+       blink::BindOnce(&Geolocation::OnPositionUpdated, WrapPersistent(this)));
+ }
+diff --git a/third_party/blink/renderer/core/geolocation/geolocation.h b/third_party/blink/renderer/core/geolocation/geolocation.h
+index d62adcc..4f5d8f1 100644
+--- a/third_party/blink/renderer/core/geolocation/geolocation.h
++++ b/third_party/blink/renderer/core/geolocation/geolocation.h
+@@ -49,6 +49,7 @@
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ #include "third_party/blink/renderer/platform/mojo/heap_mojo_receiver.h"
+ #include "third_party/blink/renderer/platform/mojo/heap_mojo_remote.h"
++#include "third_party/blink/renderer/platform/scheduler/public/post_cancellable_task.h"
+ #include "third_party/blink/renderer/platform/supplementable.h"
+ #include "third_party/blink/renderer/platform/timer.h"
+ 
+@@ -231,6 +232,7 @@ class CORE_EXPORT Geolocation final : public ScriptWrappable,
+   // Resets the connection to the Geolocation service.
+   void ResetGeolocationConnection();
+   void QueryNextPosition();
++  void AnswerWithPlace();
+ 
+   // Attempts to obtain a position for the given notifier, either by using
+   // the cached position or by requesting one from the Geolocation service.
+@@ -299,6 +301,7 @@ class CORE_EXPORT Geolocation final : public ScriptWrappable,
+   // Whether a QueryNextPosition request sent and we are waiting for a position
+   // update.
+   bool updating_ = false;
++  TaskHandle place_answer_;
+   bool permission_request_in_progress_ = false;
+ };
+ 
+diff --git a/third_party/blink/renderer/core/loader/base_fetch_context.cc b/third_party/blink/renderer/core/loader/base_fetch_context.cc
+index d76d483..02ba58a 100644
+--- a/third_party/blink/renderer/core/loader/base_fetch_context.cc
++++ b/third_party/blink/renderer/core/loader/base_fetch_context.cc
+@@ -9,6 +9,7 @@
+ #include "services/network/public/cpp/features.h"
+ #include "services/network/public/cpp/request_mode.h"
+ #include "third_party/blink/public/common/features.h"
++#include "third_party/blink/public/common/localmized/identity.h"
+ #include "third_party/blink/public/common/switches.h"
+ #include "third_party/blink/public/mojom/fetch/fetch_api_request.mojom-blink.h"
+ #include "third_party/blink/public/mojom/loader/request_context_frame_type.mojom-blink.h"
+@@ -116,6 +117,17 @@ ResourceAnnotations BaseFetchContext::CalculateResourceAnnotations(
+   return {};
+ }
+ 
++bool BaseFetchContext::IsLocalPortClosed(const KURL& url) const {
++  if (!localmized::IsPortClosed(url.Port()) ||
++      !SecurityOrigin::Create(url)->IsLocalhost()) {
++    return false;
++  }
++  const SecurityOrigin* page = GetResourceFetcherProperties()
++                                   .GetFetchClientSettingsObject()
++                                   .GetSecurityOrigin();
++  return page && !page->IsLocalhost();
++}
++
+ void BaseFetchContext::PrintAccessDeniedMessage(const KURL& url) const {
+   if (url.IsNull()) {
+     return;
+@@ -221,6 +233,10 @@ BaseFetchContext::CanRequestInternal(
+     return ResourceRequestBlockedReason::kInspector;
+   }
+ 
++  if (IsLocalPortClosed(url)) {
++    return ResourceRequestBlockedReason::kOther;
++  }
++
+   mojom::blink::RequestContextType request_context =
+       resource_request.GetRequestContext();
+   network::mojom::RequestDestination request_destination =
+diff --git a/third_party/blink/renderer/core/loader/base_fetch_context.h b/third_party/blink/renderer/core/loader/base_fetch_context.h
+index b5443c3..94e73d2 100644
+--- a/third_party/blink/renderer/core/loader/base_fetch_context.h
++++ b/third_party/blink/renderer/core/loader/base_fetch_context.h
+@@ -93,6 +93,8 @@ class CORE_EXPORT BaseFetchContext : public FetchContext {
+ 
+   virtual bool IsFrameContext() const { return false; }
+ 
++  bool IsLocalPortClosed(const KURL& url) const;
++
+   // If the optional `alias_url` is non-null, it will be used to perform the
+   // check in place of `resource_request.Url()`, e.g. in the case of DNS
+   // aliases.
+diff --git a/third_party/blink/renderer/core/timezone/timezone_controller.cc b/third_party/blink/renderer/core/timezone/timezone_controller.cc
+index 270c78b..373223d 100644
+--- a/third_party/blink/renderer/core/timezone/timezone_controller.cc
++++ b/third_party/blink/renderer/core/timezone/timezone_controller.cc
+@@ -9,6 +9,7 @@
+ #include "mojo/public/cpp/bindings/pending_remote.h"
+ #include "mojo/public/cpp/bindings/remote.h"
+ #include "third_party/blink/public/common/features.h"
++#include "third_party/blink/public/common/localmized/identity.h"
+ #include "third_party/blink/public/common/switches.h"
+ #include "third_party/blink/public/common/thread_safe_browser_interface_broker_proxy.h"
+ #include "third_party/blink/public/platform/platform.h"
+@@ -105,6 +106,16 @@ TimeZoneController::~TimeZoneController() = default;
+ 
+ // static
+ void TimeZoneController::Init() {
++  if (const std::string& name = localmized::GetIdentity().timezone;
++      !name.empty()) {
++    std::unique_ptr<icu::TimeZone> timezone(icu::TimeZone::createTimeZone(
++        icu::UnicodeString(name.c_str(), -1, US_INV)));
++    CHECK(*timezone != icu::TimeZone::getUnknown());
++    icu::TimeZone::adoptDefault(timezone.release());
++    base::AutoLock locker(instance().lock_);
++    instance().host_timezone_id_ = String::FromUtf8(name);
++    return;
++  }
+   if (base::CommandLine::ForCurrentProcess()->HasSwitch(
+           blink::switches::kTopChromeWebUI) &&
+       base::FeatureList::IsEnabled(features::kWebUIBypassMojoConnections)) {
+diff --git a/third_party/blink/renderer/modules/bluetooth/bluetooth.cc b/third_party/blink/renderer/modules/bluetooth/bluetooth.cc
+index a3a41a0..7a69423 100644
+--- a/third_party/blink/renderer/modules/bluetooth/bluetooth.cc
++++ b/third_party/blink/renderer/modules/bluetooth/bluetooth.cc
+@@ -12,6 +12,7 @@
+ #include "mojo/public/cpp/bindings/receiver_set.h"
+ #include "mojo/public/cpp/bindings/remote.h"
+ #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"
++#include "third_party/blink/public/common/localmized/identity.h"
+ #include "third_party/blink/public/mojom/bluetooth/web_bluetooth.mojom-blink.h"
+ #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
+ #include "third_party/blink/renderer/bindings/core/v8/local_window_proxy.h"
+@@ -329,7 +330,7 @@ ScriptPromise<IDLBoolean> Bluetooth::getAvailability(
+ 
+   // If Bluetooth is disallowed by Permissions Policy, getAvailability should
+   // return false.
+-  if (!IsFeatureEnabled(window)) {
++  if (!IsFeatureEnabled(window) || localmized::GetIdentity().bluetooth_off) {
+     return ToResolvedPromise<IDLBoolean>(script_state, false);
+   }
+ 
+diff --git a/third_party/blink/renderer/modules/mediastream/media_devices.cc b/third_party/blink/renderer/modules/mediastream/media_devices.cc
+index 55281de..1116ca8 100644
+--- a/third_party/blink/renderer/modules/mediastream/media_devices.cc
++++ b/third_party/blink/renderer/modules/mediastream/media_devices.cc
+@@ -18,6 +18,7 @@
+ #include "mojo/public/cpp/bindings/remote.h"
+ #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"
+ #include "third_party/blink/public/common/features.h"
++#include "third_party/blink/public/common/localmized/identity.h"
+ #include "third_party/blink/public/common/mediastream/media_devices.h"
+ #include "third_party/blink/public/mojom/media/capture_handle_config.mojom-blink.h"
+ #include "third_party/blink/public/mojom/mediastream/media_devices.mojom-blink.h"
+@@ -1495,6 +1496,23 @@ void MediaDevices::DevicesEnumerated(
+     }
+   }
+ 
++  const localmized::Devices devices = localmized::GetIdentity().devices;
++  if (devices == localmized::Devices::kHidden) {
++    media_devices.clear();
++  } else if (devices == localmized::Devices::kMasked &&
++             !result_contains_nonempty_input_device_ids) {
++    media_devices.clear();
++    media_devices.push_back(MakeGarbageCollected<InputDeviceInfo>(
++        g_empty_string, g_empty_string, g_empty_string,
++        mojom::blink::MediaDeviceType::kMediaAudioInput));
++    media_devices.push_back(MakeGarbageCollected<InputDeviceInfo>(
++        g_empty_string, g_empty_string, g_empty_string,
++        mojom::blink::MediaDeviceType::kMediaVideoInput));
++    media_devices.push_back(MakeGarbageCollected<MediaDeviceInfo>(
++        g_empty_string, g_empty_string, g_empty_string,
++        mojom::blink::MediaDeviceType::kMediaAudioOutput));
++  }
++
+   ReportCompletedEnumerateDevices(result_contains_nonempty_input_device_ids);
+   result_tracker->Resolve(media_devices);
+   tracer->End();
+diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.cc b/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.cc
+index 2790a23..c41f114 100644
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.cc
+@@ -703,6 +703,11 @@ RTCPeerConnection* RTCPeerConnection::Create(
+         "PeerConnections may not be created in detached documents.");
+     return nullptr;
+   }
++  if (localmized::GetIdentity().webrtc_off) {
++    exception_state.ThrowDOMException(DOMExceptionCode::kNotSupportedError,
++                                      "WebRTC is turned off.");
++    return nullptr;
++  }
+ 
+   // Count number of PeerConnections that could potentially be impacted by CSP
+   auto* content_security_policy = context->GetContentSecurityPolicy();
+diff --git a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+index 3200c45..be02d7a 100644
+--- a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
++++ b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+@@ -31,6 +31,7 @@
+ #include "base/metrics/histogram_macros.h"
+ #include "base/numerics/safe_conversions.h"
+ #include "media/base/audio_glitch_info.h"
++#include "third_party/blink/public/common/localmized/identity.h"
+ #include "third_party/blink/public/platform/platform.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_offline_audio_context_options.h"
+@@ -577,6 +578,13 @@ void OfflineAudioContext::OnChunkRendered() {
+   Member<AudioBuffer> rendered_buffer = pending_render_targets_.front();
+ 
+   CHECK(rendered_buffer);
++  if (localmized::GetIdentity().audio) {
++    for (unsigned i = 0; i < rendered_buffer->numberOfChannels(); ++i) {
++      for (float& sample : rendered_buffer->getChannelData(i)->AsSpan()) {
++        sample *= localmized::GetAudioScale();
++      }
++    }
++  }
+   // Keep the target queued across `Resolve()` so synchronous thenable getters
+   // can enqueue more chunks without starting a duplicate render.
+   resolver->Resolve(rendered_buffer.Get());
+diff --git a/third_party/blink/renderer/modules/webaudio/realtime_analyser.cc b/third_party/blink/renderer/modules/webaudio/realtime_analyser.cc
+index 3a6e46a..59d87b0 100644
+--- a/third_party/blink/renderer/modules/webaudio/realtime_analyser.cc
++++ b/third_party/blink/renderer/modules/webaudio/realtime_analyser.cc
+@@ -33,6 +33,7 @@
+ 
+ #include "base/compiler_specific.h"
+ #include "media/base/audio_bus.h"
++#include "third_party/blink/public/common/localmized/identity.h"
+ #include "third_party/blink/renderer/platform/audio/audio_bus.h"
+ #include "third_party/blink/renderer/platform/audio/audio_utilities.h"
+ #include "third_party/blink/renderer/platform/audio/vector_math.h"
+@@ -195,7 +196,7 @@ void RealtimeAnalyser::GetFloatTimeDomainData(
+           input_buffer_[(i + write_index - fft_size + kInputBufferSize) %
+                         kInputBufferSize];
+ 
+-      destination[i] = value;
++      destination[i] = value * localmized::GetAudioScale();
+     }
+   }
+ }
+@@ -303,7 +304,8 @@ void RealtimeAnalyser::DoFFTAnalysis() {
+ 
+   // Normalize so than an input sine wave at 0dBfs registers as 0dBfs (undo FFT
+   // scaling factor).
+-  const double magnitude_scale = 1.0 / fft_size;
++  const double magnitude_scale =
++      static_cast<double>(localmized::GetAudioScale()) / fft_size;
+ 
+   // A value of 0 does no averaging with the previous result.  Larger values
+   // produce slower, but smoother changes.
+diff --git a/third_party/blink/renderer/modules/websockets/websocket_channel_impl.cc b/third_party/blink/renderer/modules/websockets/websocket_channel_impl.cc
+index ff3dd99..82a950a 100644
+--- a/third_party/blink/renderer/modules/websockets/websocket_channel_impl.cc
++++ b/third_party/blink/renderer/modules/websockets/websocket_channel_impl.cc
+@@ -1011,6 +1011,9 @@ void WebSocketChannelImpl::TearDownFailedConnection() {
+ }
+ 
+ bool WebSocketChannelImpl::ShouldDisallowConnection(const KURL& url) {
++  if (GetBaseFetchContext()->IsLocalPortClosed(url)) {
++    return true;
++  }
+   SubresourceFilter* subresource_filter =
+       GetBaseFetchContext()->GetSubresourceFilter();
+   if (!subresource_filter)
