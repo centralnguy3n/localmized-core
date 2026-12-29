@@ -69,8 +69,13 @@ jobs:
             $signed = Get-AuthenticodeSignature $setup
             if ($signed.Status -ne 'Valid' -or $signed.SignerCertificate.Subject -notlike '*O=Microsoft Corporation*') { throw 'The SDK installer is not signed by Microsoft.' }
             $list = '/features OptionId.DesktopCPPx64 OptionId.DesktopCPPx86 OptionId.DesktopCPPArm64 OptionId.WindowsDesktopDebuggers OptionId.UWPCPP OptionId.SigningTools /q /norestart /ceip off'
-            $code = (Start-Process $setup -ArgumentList $list -PassThru -Wait).ExitCode
-            if ($code -ne 0) { throw "The SDK installer ended with code $code." }
+            foreach ($attempt in 1..3) {
+              $code = (Start-Process $setup -ArgumentList $list -PassThru -Wait).ExitCode
+              if ($code -in 0, 3010) { break }
+              Write-Host "SDK installer attempt $attempt ended with code $code."
+              if ($attempt -lt 3) { Start-Sleep -Seconds 30 }
+            }
+            if ($code -notin 0, 3010) { throw "The SDK installer ended with code $code." }
           }
           if (-not (Test-Path "$kit\Include\10.0.28000.0\um")) { throw 'Windows SDK 10.0.28000.0 is missing.' }
           if (-not (Test-Path "$kit\Debuggers\x64\dbghelp.dll")) { throw 'The debugging tools are missing.' }
@@ -118,15 +123,24 @@ jobs:
         env:
           CHECKPOINT: ${{ inputs.source }}
         run: python tools/core.py build --minutes 120
-      - name: Upload checkpoint before packaging
+      - id: upload1
+        name: Upload checkpoint before packaging
         if: inputs.mode == 'build'
+        timeout-minutes: 45
+        continue-on-error: true
         uses: actions/upload-artifact@v7
-        with:
+        with: &checkpoint
           name: ${{ inputs.state }}
           path: D:\state.zip
           compression-level: 0
           retention-days: ${{ steps.build.outputs.result == 'finished' && 60 || 5 }}
           if-no-files-found: error
+          overwrite: true
+      - name: Upload checkpoint, attempt 2
+        if: steps.upload1.outcome == 'failure'
+        timeout-minutes: 45
+        uses: actions/upload-artifact@v7
+        with: *checkpoint
       - name: Report compilation failure
         if: steps.build.outputs.result == 'failed'
         run: throw 'Compiler failed. Checkpoint uploaded.'

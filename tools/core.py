@@ -47,6 +47,16 @@ def run(*command, folder=ROOT):
     subprocess.run([str(part) for part in command], cwd=folder, env=environment(), check=True)
 
 
+def run_with_retries(*command, folder=ROOT):
+    for attempt in range(1, 4):
+        try:
+            return run(*command, folder=folder)
+        except subprocess.CalledProcessError:
+            if attempt == 3:
+                raise
+            time.sleep(60)
+
+
 def drop(folder):
     def unlock(remove, path, _):
         os.chmod(path, stat.S_IWRITE)
@@ -58,18 +68,11 @@ def drop(folder):
 def fetch():
     commit = json.loads((HERE / "version.json").read_text())["commit"]
     ROOT.mkdir()
-    run("git", "clone", "--depth=1", "https://chromium.googlesource.com/chromium/tools/depot_tools.git", TOOLS)
-    run("cmd", "/c", TOOLS / "bootstrap" / "win_tools.bat", folder=TOOLS)
+    run_with_retries("git", "clone", "--depth=1", "https://chromium.googlesource.com/chromium/tools/depot_tools.git", TOOLS)
+    run_with_retries("cmd", "/c", TOOLS / "bootstrap" / "win_tools.bat", folder=TOOLS)
     (ROOT / ".gclient").write_text(SOLUTIONS)
-    for attempt in range(1, 4):
-        try:
-            run("cmd", "/c", "gclient.bat", "sync", "--no-history", "--nohooks", "--revision", f"src@{commit}")
-            break
-        except subprocess.CalledProcessError:
-            if attempt == 3:
-                raise
-            time.sleep(60)
-    run("cmd", "/c", "gclient.bat", "runhooks")
+    run_with_retries("cmd", "/c", "gclient.bat", "sync", "--no-history", "--nohooks", "--revision", f"src@{commit}")
+    run_with_retries("cmd", "/c", "gclient.bat", "runhooks")
     for folder in [path for path in SOURCE.rglob(".git") if path.is_dir()]:
         drop(folder)
     for link in [path for path in SOURCE.rglob("*") if path.is_symlink() and not os.path.exists(path)]:
@@ -179,6 +182,10 @@ def restore():
     free(expanded + GIB)
     run("7z", "x", STATE, f"-o{ROOT.anchor}", "-y", "-bso0", folder=ROOT.anchor)
     STATE.unlink()
+    wanted = json.loads((HERE / "version.json").read_text())["version"]
+    saved = ".".join(line.partition("=")[2] for line in (SOURCE / "chrome" / "VERSION").read_text().split())
+    if saved != wanted:
+        raise RuntimeError(f"The checkpoint holds Chromium {saved}, version.json asks for {wanted}. Start a new build.")
 
 
 def smoke(installed=None):

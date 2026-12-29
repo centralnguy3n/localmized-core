@@ -16,7 +16,7 @@ its checkpoint, choose the preceding stage's artifact.
 - `tools/core.py`: fetches the source, applies the patches, builds until the time limit and saves the state
 - `core` workflow: builds in up to 12 stages of about two hours; each stage saves its own state and continues the previous one. `run` and `source` continue a saved state of an earlier run
 
-Choose the workflow branch containing these changes. Use `mode=check` for tests
+Use `mode=check` for tests
 and an offline page render with the runner's preinstalled Chrome.
 Use `mode=build` for a new build or supply a run ID and state name to resume.
 The workflow uploads the checkpoint before packaging. For a packaging or startup

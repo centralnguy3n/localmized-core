@@ -77,3 +77,11 @@ jobs:
     if: needs.stage-11.outputs.result == 'unfinished'
     uses: ./.github/workflows/stage.yml
     with: { state: state-12, source: state-11 }
+  unfinished:
+    needs: stage-12
+    if: needs.stage-12.outputs.result == 'unfinished'
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "::error::Chromium is unfinished after 12 stages. Start core again with run ${{ github.run_id }} and source state-12."
+          exit 1
