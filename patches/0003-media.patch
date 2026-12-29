@@ -119,3 +119,48 @@ index 2d9f523..5658c95 100644
    };
  
    FRIEND_TEST_ALL_PREFIXES(MediaCapabilitiesWebrtcTests,
+diff --git a/third_party/blink/renderer/modules/webcodecs/video_decoder.cc b/third_party/blink/renderer/modules/webcodecs/video_decoder.cc
+index 12a8eaa..d27793f 100644
+--- a/third_party/blink/renderer/modules/webcodecs/video_decoder.cc
++++ b/third_party/blink/renderer/modules/webcodecs/video_decoder.cc
+@@ -22,6 +22,7 @@
+ #include "media/base/video_decoder.h"
+ #include "media/base/video_frame.h"
+ #include "media/media_buildflags.h"
++#include "third_party/blink/public/common/localmized/identity.h"
+ #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-blink.h"
+ #include "third_party/blink/public/platform/platform.h"
+ #include "third_party/blink/public/platform/task_type.h"
+@@ -119,6 +120,11 @@ bool ParseCodecString(const String& codec_string,
+   return true;
+ }
+ 
++bool HasAv1Card(const VideoDecoderConfig& config) {
++  return localmized::GetIdentity().card.av1.value_or(false) &&
++         config.codec().starts_with("av01");
++}
++
+ VideoDecoderConfig* CopyConfig(const VideoDecoderConfig& config) {
+   VideoDecoderConfig* copy = VideoDecoderConfig::Create();
+   copy->setCodec(config.codec());
+@@ -322,7 +328,8 @@ ScriptPromise<VideoDecoderSupport> VideoDecoder::isConfigSupported(
+   }
+ 
+   // If hardware is preferred, asynchronously check for a hardware decoder.
+-  if (hw_pref == HardwarePreference::kPreferHardware) {
++  if (hw_pref == HardwarePreference::kPreferHardware &&
++      !HasAv1Card(*config_copy)) {
+     auto* resolver =
+         MakeGarbageCollected<ScriptPromiseResolver<VideoDecoderSupport>>(
+             script_state, exception_state.GetContext());
+@@ -357,6 +364,10 @@ HardwarePreference VideoDecoder::GetHardwarePreference(
+            config_pref == HardwarePreference::kPreferSoftware);
+     return HardwarePreference::kPreferSoftware;
+   }
++  if (config_pref == HardwarePreference::kPreferHardware &&
++      HasAv1Card(config)) {
++    return HardwarePreference::kNoPreference;
++  }
+   return config_pref;
+ }
+ 
