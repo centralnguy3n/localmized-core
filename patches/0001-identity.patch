@@ -1,16 +1,16 @@
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index a9e7322..5f09bd4 100644
+index 563fda1..934da1f 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
-@@ -206,6 +206,7 @@
+@@ -209,6 +209,7 @@
  #include "storage/browser/quota/quota_manager.h"
  #include "third_party/blink/public/common/associated_interfaces/associated_interface_registry.h"
  #include "third_party/blink/public/common/features.h"
 +#include "third_party/blink/public/common/localmized/identity.h"
  #include "third_party/blink/public/common/page/launching_process_state.h"
+ #include "third_party/blink/public/common/renderer_process_security_state.h"
  #include "third_party/blink/public/common/storage_key/storage_key.h"
- #include "third_party/blink/public/common/switches.h"
-@@ -3934,6 +3935,7 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+@@ -3920,6 +3921,7 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
    // Propagate the following switches to the renderer command line (along
    // with any associated values) if present in the browser command line.
    static const char* const kSwitchNames[] = {
@@ -19,7 +19,7 @@ index a9e7322..5f09bd4 100644
        sandbox::policy::switches::kDisableLandlockSandbox,
        sandbox::policy::switches::kDisableSeccompFilterSandbox,
 diff --git a/third_party/blink/common/BUILD.gn b/third_party/blink/common/BUILD.gn
-index 1ee8ee0..06b2b45 100644
+index 3551692..f864556 100644
 --- a/third_party/blink/common/BUILD.gn
 +++ b/third_party/blink/common/BUILD.gn
 @@ -153,6 +153,7 @@ source_set("common") {
@@ -134,7 +134,7 @@ index 0000000..0c524d0
 +
 +}  // namespace blink::localmized
 diff --git a/third_party/blink/public/common/BUILD.gn b/third_party/blink/public/common/BUILD.gn
-index 5fa29cb..f8636c0 100644
+index e8d6fab..bd99604 100644
 --- a/third_party/blink/public/common/BUILD.gn
 +++ b/third_party/blink/public/common/BUILD.gn
 @@ -145,6 +145,7 @@ source_set("headers") {
@@ -210,10 +210,10 @@ index 0000000..1ae2629
 +
 +#endif  // THIRD_PARTY_BLINK_PUBLIC_COMMON_LOCALMIZED_IDENTITY_H_
 diff --git a/third_party/blink/renderer/core/html/canvas/canvas_rendering_context.cc b/third_party/blink/renderer/core/html/canvas/canvas_rendering_context.cc
-index f00af7d..81cde11 100644
+index 1576d83..87832a9 100644
 --- a/third_party/blink/renderer/core/html/canvas/canvas_rendering_context.cc
 +++ b/third_party/blink/renderer/core/html/canvas/canvas_rendering_context.cc
-@@ -29,6 +29,7 @@
+@@ -30,6 +30,7 @@
  #include "base/strings/stringprintf.h"
  #include "services/metrics/public/cpp/ukm_builders.h"
  #include "third_party/blink/public/common/features.h"
@@ -221,7 +221,7 @@ index f00af7d..81cde11 100644
  #include "third_party/blink/public/platform/platform.h"
  #include "third_party/blink/renderer/bindings/core/v8/v8_union_element_elementimage.h"
  #include "third_party/blink/renderer/core/animation_frame/worker_animation_frame_provider.h"
-@@ -48,6 +49,7 @@
+@@ -49,6 +50,7 @@
  #include "third_party/blink/renderer/core/workers/worker_global_scope.h"
  #include "third_party/blink/renderer/platform/graphics/accelerated_static_bitmap_image.h"
  #include "third_party/blink/renderer/platform/graphics/gpu/shared_gpu_context.h"
@@ -256,7 +256,7 @@ index f00af7d..81cde11 100644
    auto& monitor = GetCanvasPerformanceMonitor();
    monitor.DidDraw(draw_type);
 diff --git a/third_party/blink/renderer/core/html/canvas/canvas_rendering_context.h b/third_party/blink/renderer/core/html/canvas/canvas_rendering_context.h
-index ef27379..8bbda64 100644
+index 43ae742..59eeb80 100644
 --- a/third_party/blink/renderer/core/html/canvas/canvas_rendering_context.h
 +++ b/third_party/blink/renderer/core/html/canvas/canvas_rendering_context.h
 @@ -199,6 +199,11 @@ class CORE_EXPORT CanvasRenderingContext
@@ -271,7 +271,7 @@ index ef27379..8bbda64 100644
    // Returns a StaticBitmapImage containing the current content, or nullptr if
    // it was not possible to obtain that content.
    virtual scoped_refptr<StaticBitmapImage> PaintRenderingResultsToSnapshot(
-@@ -375,6 +380,7 @@ class CORE_EXPORT CanvasRenderingContext
+@@ -376,6 +381,7 @@ class CORE_EXPORT CanvasRenderingContext
    bool did_schedule_accessibility_ukm_recording_ = false;
    bool did_process_task_ = false;
    bool did_draw_text_ = false;
@@ -280,10 +280,10 @@ index ef27379..8bbda64 100644
    const CanvasRenderingAPI canvas_rendering_type_;
  
 diff --git a/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc b/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
-index 31dc363..ae6b242 100644
+index 853f6b8..01cccf1 100644
 --- a/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
 +++ b/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
-@@ -1482,6 +1482,9 @@ String HTMLCanvasElement::ToDataURLInternal(
+@@ -1478,6 +1478,9 @@ String HTMLCanvasElement::ToDataURLInternal(
  
    scoped_refptr<StaticBitmapImage> image_bitmap = Snapshot(source_buffer);
    if (image_bitmap) {
@@ -293,7 +293,7 @@ index 31dc363..ae6b242 100644
      std::unique_ptr<ImageDataBuffer> data_buffer =
          ImageDataBuffer::Create(image_bitmap);
      if (!data_buffer)
-@@ -1586,6 +1589,9 @@ void HTMLCanvasElement::toBlob(V8BlobCallback* callback,
+@@ -1581,6 +1584,9 @@ void HTMLCanvasElement::toBlob(V8BlobCallback* callback,
    CanvasAsyncBlobCreator* async_creator = nullptr;
    scoped_refptr<StaticBitmapImage> image_bitmap = Snapshot(kBackBuffer);
    if (image_bitmap) {
@@ -304,11 +304,11 @@ index 31dc363..ae6b242 100644
      options->setType(ImageEncoderUtils::MimeTypeName(encoding_mime_type));
      async_creator = MakeGarbageCollected<CanvasAsyncBlobCreator>(
 diff --git a/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc b/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
-index 5f1c6f5..897bc48 100644
+index f92d901..8d44bf2 100644
 --- a/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
 +++ b/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
-@@ -605,6 +605,7 @@ ScriptPromise<Blob> OffscreenCanvas::convertToBlob(
-   base::TimeTicks start_time = base::TimeTicks::Now();
+@@ -603,6 +603,7 @@ ScriptPromise<Blob> OffscreenCanvas::convertToBlob(
+ 
    scoped_refptr<StaticBitmapImage> image_bitmap = context_->GetImage();
    if (image_bitmap) {
 +    image_bitmap = context_->WithNoise(std::move(image_bitmap));
@@ -339,10 +339,10 @@ index 51cdc75..7d498a9 100644
    if (battery_property_->GetState() == BatteryProperty::kPending) {
      battery_property_->Resolve(this);
 diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
-index aa563c4..059a038 100644
+index c4ad3b1..3cd677a 100644
 --- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
 +++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
-@@ -117,6 +117,7 @@
+@@ -121,6 +121,7 @@
  #include "third_party/blink/renderer/platform/graphics/gpu/webgpu_mailbox_texture.h"
  #include "third_party/blink/renderer/platform/graphics/image.h"
  #include "third_party/blink/renderer/platform/graphics/image_data_buffer.h"
@@ -350,7 +350,7 @@ index aa563c4..059a038 100644
  #include "third_party/blink/renderer/platform/graphics/memory_managed_paint_canvas.h"
  #include "third_party/blink/renderer/platform/graphics/paint/float_clip_rect.h"
  #include "third_party/blink/renderer/platform/graphics/paint/paint_image.h"
-@@ -1517,6 +1518,9 @@ ImageData* BaseRenderingContext2D::getImageDataInternal(
+@@ -1686,6 +1687,9 @@ ImageData* BaseRenderingContext2D::getImageDataInternal(
            snapshot->PaintImageForCurrentFrame().GetSkImageInfo().bounds();
        DCHECK(!bounds.intersect(SkIRect::MakeXYWH(sx, sy, sw, sh)));
      }
@@ -361,10 +361,10 @@ index aa563c4..059a038 100644
  
    return image_data;
 diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_2d_recorder_context.cc b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_2d_recorder_context.cc
-index 04f229e..790eff3 100644
+index f590ec7..433324d 100644
 --- a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_2d_recorder_context.cc
 +++ b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_2d_recorder_context.cc
-@@ -2369,6 +2369,17 @@ void Canvas2DRecorderContext::drawImage(CanvasImageSource* image_source,
+@@ -2376,6 +2376,17 @@ void Canvas2DRecorderContext::drawImage(CanvasImageSource* image_source,
  
    WillDrawImage(image_source, image && image->IsTextureBacked());
  
@@ -383,7 +383,7 @@ index 04f229e..790eff3 100644
    ResolveFilterAndEnsureOriginTaintedByContent(image_source);
  
 diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.cc b/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.cc
-index 5003edf..4b11904 100644
+index 9d5e43d..ea3636b 100644
 --- a/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.cc
 +++ b/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.cc
 @@ -50,12 +50,17 @@
@@ -404,7 +404,7 @@ index 5003edf..4b11904 100644
  #include "third_party/blink/public/platform/platform.h"
  #include "third_party/blink/public/platform/task_type.h"
  #include "third_party/blink/public/platform/web_crypto_algorithm.h"
-@@ -2664,6 +2669,88 @@ void RTCPeerConnection::DidChangeSessionDescriptions(
+@@ -2705,6 +2710,88 @@ void RTCPeerConnection::DidChangeSessionDescriptions(
        current_remote_description
            ? RTCSessionDescription::Create(current_remote_description)
            : nullptr;
@@ -493,7 +493,7 @@ index 5003edf..4b11904 100644
  }
  
  void RTCPeerConnection::DidChangeIceGatheringState(
-@@ -2985,6 +3072,7 @@ void RTCPeerConnection::ChangeIceGatheringState(
+@@ -3030,6 +3117,7 @@ void RTCPeerConnection::ChangeIceGatheringState(
                   ice_gathering_state));
      if (ice_gathering_state ==
          webrtc::PeerConnectionInterface::kIceGatheringComplete) {
@@ -502,19 +502,18 @@ index 5003edf..4b11904 100644
        // signal end of candidates.
        ScheduleDispatchEvent(RTCPeerConnectionIceEvent::Create(nullptr));
 diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.h b/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.h
-index 12d0868..4a1e164 100644
+index 88172f5..446a2d6 100644
 --- a/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.h
 +++ b/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.h
-@@ -31,6 +31,8 @@
- #ifndef THIRD_PARTY_BLINK_RENDERER_MODULES_PEERCONNECTION_RTC_PEER_CONNECTION_H_
- #define THIRD_PARTY_BLINK_RENDERER_MODULES_PEERCONNECTION_RTC_PEER_CONNECTION_H_
+@@ -35,6 +35,7 @@
  
-+#include <string>
-+
- #include <cstdint>
  #include <memory>
  #include <optional>
-@@ -463,6 +465,8 @@ class MODULES_EXPORT RTCPeerConnection final
++#include <string>
+ #include <utility>
+ 
+ #include "base/functional/callback.h"
+@@ -482,6 +483,8 @@ class MODULES_EXPORT RTCPeerConnection final
    void ChangeIceGatheringState(
        webrtc::PeerConnectionInterface::IceGatheringState);
    bool SetIceGatheringState(webrtc::PeerConnectionInterface::IceGatheringState);
@@ -523,7 +522,7 @@ index 12d0868..4a1e164 100644
  
    void ChangeIceConnectionState(
        webrtc::PeerConnectionInterface::IceConnectionState);
-@@ -501,6 +505,8 @@ class MODULES_EXPORT RTCPeerConnection final
+@@ -520,6 +523,8 @@ class MODULES_EXPORT RTCPeerConnection final
    Member<RTCSessionDescription> current_local_description_;
    Member<RTCSessionDescription> pending_remote_description_;
    Member<RTCSessionDescription> current_remote_description_;
@@ -594,10 +593,10 @@ index e1a2649..f0d484a 100644
  }
  
 diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
-index afc9879..9873731 100644
+index 77543ff..69672eb 100644
 --- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
 +++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
-@@ -64,6 +64,7 @@
+@@ -65,6 +65,7 @@
  #include "media/gfx/paint_canvas_video_renderer.h"
  #include "media/gfx/video_frame_shared_image_cache.h"
  #include "third_party/blink/public/common/features.h"
@@ -605,7 +604,7 @@ index afc9879..9873731 100644
  #include "third_party/blink/public/common/thread_safe_browser_interface_broker_proxy.h"
  #include "third_party/blink/public/mojom/gpu/gpu.mojom-blink.h"
  #include "third_party/blink/public/platform/platform.h"
-@@ -147,6 +148,7 @@
+@@ -146,6 +147,7 @@
  #include "third_party/blink/renderer/platform/graphics/gpu/image_extractor.h"
  #include "third_party/blink/renderer/platform/graphics/gpu/shared_gpu_context.h"
  #include "third_party/blink/renderer/platform/graphics/graphics_context.h"
@@ -613,7 +612,7 @@ index afc9879..9873731 100644
  #include "third_party/blink/renderer/platform/graphics/paint/paint_canvas.h"
  #include "third_party/blink/renderer/platform/graphics/paint/paint_record_builder.h"
  #include "third_party/blink/renderer/platform/graphics/skia/sk_image_info_hash.h"
-@@ -1780,6 +1782,10 @@ void WebGLRenderingContextBase::MarkContextChanged(
+@@ -1779,6 +1781,10 @@ void WebGLRenderingContextBase::MarkContextChanged(
      return;
    }
  
@@ -621,10 +620,10 @@ index afc9879..9873731 100644
 +    SetHasNoise();
 +  }
 +
-   // Regardless of whether dirty propagations are optimized away, the back
-   // buffer is now out of sync with respect to the canvas's internal backing
-   // store -- which is only used for certain purposes, like printing.
-@@ -4356,7 +4362,10 @@ ScriptValue WebGLRenderingContextBase::getParameter(ScriptState* script_state,
+   // Regardless of whether dirty propagations are optimized away, any contents
+   // previously copied into `resource_provider_` or `cached_snapshot_` are now
+   // stale.
+@@ -4341,7 +4347,10 @@ ScriptValue WebGLRenderingContextBase::getParameter(ScriptState* script_state,
      case WebGLDebugRendererInfo::kUnmaskedRendererWebgl:
        if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
          return WebGLAny(script_state,
@@ -636,7 +635,7 @@ index afc9879..9873731 100644
        }
        SynthesizeGLError(
            GL_INVALID_ENUM, "getParameter",
-@@ -4365,7 +4374,10 @@ ScriptValue WebGLRenderingContextBase::getParameter(ScriptState* script_state,
+@@ -4350,7 +4359,10 @@ ScriptValue WebGLRenderingContextBase::getParameter(ScriptState* script_state,
      case WebGLDebugRendererInfo::kUnmaskedVendorWebgl:
        if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
          return WebGLAny(script_state,
@@ -648,7 +647,7 @@ index afc9879..9873731 100644
        }
        SynthesizeGLError(
            GL_INVALID_ENUM, "getParameter",
-@@ -5504,6 +5516,14 @@ void WebGLRenderingContextBase::ReadPixelsHelper(GLint x,
+@@ -5491,6 +5503,14 @@ void WebGLRenderingContextBase::ReadPixelsHelper(GLint x,
      }
      ContextGL()->ReadPixels(x, y, width, height, format, type, data);
    }
@@ -663,7 +662,7 @@ index afc9879..9873731 100644
  }
  
  void WebGLRenderingContextBase::RenderbufferStorageImpl(
-@@ -8123,6 +8143,22 @@ ScriptValue WebGLRenderingContextBase::GetIntParameter(
+@@ -8122,6 +8142,22 @@ ScriptValue WebGLRenderingContextBase::GetIntParameter(
    GLint value = 0;
    if (!isContextLost()) {
      ContextGL()->GetIntegerv(pname, &value);
@@ -726,10 +725,10 @@ index 5d35a35..7727431 100644
  
    features_ = MakeFeatureNameSet(GetHandle());
 diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
-index cab74e3..3485d65 100644
+index f8bd1d8..71c821f 100644
 --- a/third_party/blink/renderer/platform/BUILD.gn
 +++ b/third_party/blink/renderer/platform/BUILD.gn
-@@ -1176,6 +1176,8 @@ component("platform") {
+@@ -1197,6 +1197,8 @@ component("platform") {
      "graphics/interpolation_space.cc",
      "graphics/interpolation_space.h",
      "graphics/lcd_text_preference.h",
@@ -739,10 +738,10 @@ index cab74e3..3485d65 100644
      "graphics/logging_canvas.h",
      "graphics/mailbox_ref.cc",
 diff --git a/third_party/blink/renderer/platform/fonts/font_cache.cc b/third_party/blink/renderer/platform/fonts/font_cache.cc
-index 36cc5f5..a51d285 100644
+index 9085577..3518b86 100644
 --- a/third_party/blink/renderer/platform/fonts/font_cache.cc
 +++ b/third_party/blink/renderer/platform/fonts/font_cache.cc
-@@ -47,6 +47,7 @@
+@@ -48,6 +48,7 @@
  #include "build/build_config.h"
  #include "skia/ext/font_utils.h"
  #include "third_party/blink/public/common/features.h"
@@ -750,7 +749,7 @@ index 36cc5f5..a51d285 100644
  #include "third_party/blink/public/platform/platform.h"
  #include "third_party/blink/public/platform/web_font_prewarmer.h"
  #include "third_party/blink/renderer/platform/font_family_names.h"
-@@ -153,12 +154,34 @@ const FontPlatformData* FontCache::SystemFontPlatformData(
+@@ -154,12 +155,34 @@ const FontPlatformData* FontCache::SystemFontPlatformData(
  }
  #endif
  

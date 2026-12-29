@@ -1,4 +1,5 @@
 diff --git a/chrome/browser/ui/views/location_bar/location_icon_view.cc b/chrome/browser/ui/views/location_bar/location_icon_view.cc
+index 035e8b5..9adfaca 100644
 --- a/chrome/browser/ui/views/location_bar/location_icon_view.cc
 +++ b/chrome/browser/ui/views/location_bar/location_icon_view.cc
 @@ -4,8 +4,11 @@
@@ -38,7 +39,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_icon_view.cc b/chrome
  std::optional<ui::ColorId>
  LocationIconView::Delegate::GetLocationIconBackgroundColorOverride() const {
    return std::nullopt;
-@@ -94,7 +108,7 @@
+@@ -94,7 +108,7 @@ bool LocationIconView::OnMouseDragged(const ui::MouseEvent& event) {
  }
  
  SkColor LocationIconView::GetForegroundColor() const {
@@ -47,7 +48,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_icon_view.cc b/chrome
    const bool is_text_dangerous =
        display_text == l10n_util::GetStringUTF16(IDS_DANGEROUS_VERBOSE_STATE);
  
-@@ -177,7 +191,7 @@
+@@ -177,7 +191,7 @@ void LocationIconView::SetSecurityLevelForTesting(
  int LocationIconView::GetMinimumLabelTextWidth() const {
    int width = 0;
  
@@ -56,7 +57,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_icon_view.cc b/chrome
    if (text == label()->GetText()) {
      // Optimize this common case by not creating a new label.
      // GetPreferredSize is not dependent on the label's current
-@@ -193,6 +207,10 @@
+@@ -193,6 +207,10 @@ int LocationIconView::GetMinimumLabelTextWidth() const {
  }
  
  bool LocationIconView::GetShowText() const {
@@ -67,7 +68,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_icon_view.cc b/chrome
    return location_bar::ShouldShowSecurityChipText(
        delegate_->GetLocationBarModel(), delegate_->GetWebContents(),
        delegate_->IsEditingOrEmpty());
-@@ -245,6 +263,15 @@
+@@ -245,6 +263,15 @@ const views::InkDrop* LocationIconView::get_ink_drop_for_testing() {
  }
  
  std::u16string LocationIconView::GetText() const {
@@ -83,7 +84,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_icon_view.cc b/chrome
    return location_bar::GetSecurityChipText(delegate_->GetLocationBarModel(),
                                             delegate_->GetWebContents(),
                                             delegate_->IsEditingOrEmpty());
-@@ -335,7 +362,7 @@
+@@ -335,7 +362,7 @@ void LocationIconView::UpdateIcon() {
  
  void LocationIconView::UpdateBackground() {
    CHECK(GetColorProvider());
@@ -92,7 +93,7 @@ diff --git a/chrome/browser/ui/views/location_bar/location_icon_view.cc b/chrome
    const bool is_text_dangerous =
        display_text == l10n_util::GetStringUTF16(IDS_DANGEROUS_VERBOSE_STATE);
  
-@@ -383,7 +410,12 @@
+@@ -383,7 +410,12 @@ void LocationIconView::Update(bool suppress_animations,
  
    bool is_editing_or_empty = delegate_->IsEditingOrEmpty();
    // The tooltip should be shown if we are not editing or empty.
@@ -107,9 +108,10 @@ diff --git a/chrome/browser/ui/views/location_bar/location_icon_view.cc b/chrome
    // We should only enable/disable the InkDrop if the editing state has changed,
    // as the drop gets recreated when views::InkDrop::Get(this)->SetMode() is
 diff --git a/chrome/browser/ui/views/location_bar/location_icon_view.h b/chrome/browser/ui/views/location_bar/location_icon_view.h
+index 0a3cb10..fae101b 100644
 --- a/chrome/browser/ui/views/location_bar/location_icon_view.h
 +++ b/chrome/browser/ui/views/location_bar/location_icon_view.h
-@@ -112,6 +112,8 @@
+@@ -112,6 +112,8 @@ class LocationIconView : public IconLabelBubbleView {
    // - For chrome:// URLs, returns the short product name (e.g. Chrome).
    // - For file:// URLs, returns the text "File".
    std::u16string GetText() const;
