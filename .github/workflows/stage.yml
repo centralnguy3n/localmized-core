@@ -59,7 +59,7 @@ jobs:
           $env:TEST_BROWSER = Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'
           python -c "import os; from tools.core import smoke; smoke(os.environ['TEST_BROWSER'])"
       - name: Install Windows SDK 10.0.28000.0
-        if: inputs.mode == 'build'
+        if: inputs.mode != 'check'
         shell: pwsh
         run: |
           $kit = 'C:\Program Files (x86)\Windows Kits\10'
