@@ -196,7 +196,8 @@ PROBE = """<!DOCTYPE html><div id=box style="width:100px;height:50px"></div><scr
 (async () => {
   const seen = {};
   const note = async (name, read) => {
-    try { seen[name] = await read(); } catch (error) { seen[name] = error.name; }
+    const late = new Promise((resolve) => setTimeout(resolve, 15000, "no answer"));
+    try { seen[name] = await Promise.race([read(), late]); } catch (error) { seen[name] = error.name; }
   };
   await note("cores", () => navigator.hardwareConcurrency);
   await note("memory_gb", () => navigator.deviceMemory);
@@ -216,6 +217,33 @@ PROBE = """<!DOCTYPE html><div id=box style="width:100px;height:50px"></div><scr
     const heard = (await context.startRendering()).getChannelData(0);
     return heard.reduce((sum, sample) => sum + Math.abs(sample), 0);
   });
+  await note("canvas", () => {
+    const pen = new OffscreenCanvas(200, 40).getContext("2d");
+    pen.fillStyle = "#f4e9d8";
+    pen.fillRect(0, 0, 200, 40);
+    pen.font = "24px sans-serif";
+    pen.fillStyle = "#2a4d8f";
+    pen.fillText("LocalMized", 5, 28);
+    return pen.getImageData(0, 0, 200, 40).data.reduce((sum, value, place) => (sum * 31 + value + place) % 1000003, 0);
+  });
+  await note("fonts", () => {
+    const pen = new OffscreenCanvas(1, 1).getContext("2d");
+    const wide = (font) => { pen.font = `40px ${font}`; return pen.measureText("LocalMized wide text").width; };
+    return wide("Impact, monospace") === wide("monospace");
+  });
+  await note("card", () => {
+    const view = new OffscreenCanvas(1, 1).getContext("webgl2");
+    const names = view.getExtension("WEBGL_debug_renderer_info");
+    return [view.getParameter(names.UNMASKED_VENDOR_WEBGL), view.getParameter(names.UNMASKED_RENDERER_WEBGL)];
+  });
+  await note("closed_port", () => fetch(`http://127.0.0.1:${new URLSearchParams(location.search).get("other")}/`, {mode: "no-cors"}).then(() => "open"));
+  await note("address", async () => {
+    const link = new RTCPeerConnection({iceServers: [{urls: "stun:nowhere.invalid"}]});
+    link.createDataChannel("");
+    const found = new Promise((resolve) => { link.onicecandidate = ({candidate}) => { if (!candidate || candidate.type === "srflx") resolve(candidate?.address ?? "none"); }; });
+    await link.setLocalDescription();
+    return found;
+  });
   await note("worker", () => new Promise((resolve) => {
     const code = "postMessage([navigator.hardwareConcurrency, Intl.DateTimeFormat().resolvedOptions().timeZone])";
     new Worker(URL.createObjectURL(new Blob([code]))).onmessage = (event) => resolve(event.data);
@@ -229,7 +257,7 @@ IDENTITY = {
     "canvas": True,
     "webgl_image": True,
     "battery": True,
-    "fonts": [],
+    "fonts": ["Impact"],
     "address": "",
     "audio": True,
     "rects": True,
@@ -240,10 +268,17 @@ IDENTITY = {
     "memory_gb": 4,
     "display": {"width": 1366, "height": 768, "available_width": 1366, "available_height": 728},
     "timezone": "America/New_York",
+    "card": {
+        "vendor": "Google Inc. (NVIDIA)",
+        "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+        "maker": "nvidia", "generation": "ampere", "lacking": [],
+    },
 }
+ANNOUNCED_ADDRESS = "203.0.113.7"
+PAGE_HOST = "page.test"
 
 
-def probe(browser, folder, *switches):
+def probe(browser, folder, identity=None):
     answers = []
 
     class Page(BaseHTTPRequestHandler):
@@ -263,13 +298,23 @@ def probe(browser, folder, *switches):
             pass
 
     answered = threading.Event()
-    with HTTPServer(("127.0.0.1", 0), Page) as server, tempfile.TemporaryDirectory(
-        dir=folder, ignore_cleanup_errors=True
-    ) as profile:
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+    with HTTPServer(("127.0.0.1", 0), Page) as server, HTTPServer(
+        ("127.0.0.1", 0), Page
+    ) as other, tempfile.TemporaryDirectory(dir=folder, ignore_cleanup_errors=True) as profile:
+        for listener in (server, other):
+            threading.Thread(target=listener.serve_forever, daemon=True).start()
+        if identity:
+            values = identity | {"closed_ports": [other.server_port]}
+            text = base64.b64encode(json.dumps(values).encode()).decode()
+            switches = [f"--localmized-identity={text}"]
+        else:
+            switches = []
+        page = f"http://{PAGE_HOST}:{server.server_port}"
         process = subprocess.Popen(
             [str(browser), "--headless", "--no-first-run", "--disable-background-networking",
-             f"--user-data-dir={profile}", *switches, f"http://127.0.0.1:{server.server_port}/"],
+             "--enable-unsafe-swiftshader", f"--user-data-dir={profile}", *switches,
+             f"--host-resolver-rules=MAP {PAGE_HOST} 127.0.0.1", f"--unsafely-treat-insecure-origin-as-secure={page}",
+             f"{page}/?other={other.server_port}"],
         )
         try:
             if not answered.wait(60):
@@ -278,14 +323,15 @@ def probe(browser, folder, *switches):
             process.terminate()
             process.wait(30)
             server.shutdown()
+            other.shutdown()
     return answers[0]
 
 
 def check_identity(browser, folder):
     real = probe(browser, folder)
-    text = base64.b64encode(json.dumps(IDENTITY).encode()).decode()
-    changed = probe(browser, folder, f"--localmized-identity={text}")
-    print(f"Real: {real}\nWith identity: {changed}", flush=True)
+    changed = probe(browser, folder, IDENTITY)
+    announced = probe(browser, folder, IDENTITY | {"webrtc_off": False, "address": ANNOUNCED_ADDRESS})
+    print(f"Real: {real}\nWith identity: {changed}\nWith address: {announced}", flush=True)
     display = IDENTITY["display"]
     wanted = {
         "cores": IDENTITY["cores"],
@@ -298,9 +344,16 @@ def check_identity(browser, folder):
         "touch": [0, False, False, True],
         "webrtc": "NotSupportedError",
         "worker": [IDENTITY["cores"], IDENTITY["timezone"]],
+        "fonts": True,
+        "card": [IDENTITY["card"]["vendor"], IDENTITY["card"]["renderer"]],
+        "closed_port": "TypeError",
     }
     wrong = [name for name, value in wanted.items() if changed[name] != value]
     wrong += [name for name in ("rect", "audio") if not 0 < abs(changed[name] / real[name] - 1) < 1e-4]
+    if changed["canvas"] == real["canvas"]:
+        wrong.append("canvas")
+    if announced["address"] != ANNOUNCED_ADDRESS:
+        wrong.append("address")
     if wrong:
         raise RuntimeError(f"The identity was not applied to: {', '.join(wrong)}")
 

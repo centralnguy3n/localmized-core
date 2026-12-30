@@ -99,16 +99,23 @@ class BuildTests(unittest.TestCase):
 
     def test_identity_reaches_the_page(self):
         display = core.IDENTITY["display"]
-        real = {"rect": 100, "audio": 2000.0}
+        card = core.IDENTITY["card"]
+        real = {"rect": 100, "audio": 2000.0, "canvas": 1, "fonts": False, "closed_port": "open"}
         changed = {
             "cores": 6, "memory_gb": 4, "display": list(display.values()), "device_width": True,
             "timezone": "America/New_York", "offset": 300, "devices": 3, "webrtc": "NotSupportedError",
             "touch": [0, False, False, True], "worker": [6, "America/New_York"], "rect": 100.0001, "audio": 2000.001,
+            "canvas": 2, "fonts": True, "card": [card["vendor"], card["renderer"]], "closed_port": "TypeError",
         }
-        with patch.object(core, "probe", side_effect=[real, changed]):
+        announced = {"address": core.ANNOUNCED_ADDRESS}
+        with patch.object(core, "probe", side_effect=[real, changed, announced]):
             core.check_identity("chrome.exe", self.root)
-        with patch.object(core, "probe", side_effect=[real, changed | {"cores": 12, "rect": 100}]):
-            with self.assertRaisesRegex(RuntimeError, "cores, rect"):
+        for name, value in {"cores": 12, "rect": 100, "canvas": 1, "closed_port": "open"}.items():
+            with patch.object(core, "probe", side_effect=[real, changed | {name: value}, announced]):
+                with self.assertRaisesRegex(RuntimeError, name):
+                    core.check_identity("chrome.exe", self.root)
+        with patch.object(core, "probe", side_effect=[real, changed, {"address": "none"}]):
+            with self.assertRaisesRegex(RuntimeError, "address"):
                 core.check_identity("chrome.exe", self.root)
 
     def test_build_saves_without_packaging(self):

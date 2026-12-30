@@ -14,6 +14,7 @@ its checkpoint, choose the preceding stage's artifact.
 - `args.gn`: build settings
 - `patches`: the changes to Chromium
 - `tools/core.py`: fetches the source, applies the patches, builds until the time limit and saves the state
+- `tools/update.py`, `tools/repair.md`: move the patches to a new Chromium version
 - `core` workflow: builds in up to 12 stages of about two hours; each stage saves its own state and continues the previous one. `run` and `source` continue a saved state of an earlier run
 
 Use `mode=check` for tests
@@ -23,6 +24,17 @@ The workflow uploads the checkpoint before packaging. For a packaging or startup
 failure after compilation, use `mode=package` with that run ID and completed
 state name. This reuses the compiled binaries and does not apply source changes.
 Only an archive that passes the startup test is uploaded as `chromium`.
+
+## New Chromium versions
+
+The `update` workflow runs once a day and after every build of a `chromium-<major>` branch:
+
+1. A new major version of the stable channel for Windows, from its official release date on, gets the branch `chromium-<major>`. The patches are moved to it and `core` starts.
+2. Claude resolves conflicts and corrects patches that do not compile or lose a value in the browser test. This needs the repository secret `CLAUDE_CODE_OAUTH_TOKEN`, made with `claude setup-token`.
+3. A build that stopped for another reason goes on from its last checkpoint.
+4. A finished build is merged into `main`. The `core` workflow of the LocalMized repository publishes it within six hours.
+
+After 8 unsuccessful builds of one version the workflow stops with an error. The published core stays in use until a new one is finished.
 
 ## Identity of a profile
 

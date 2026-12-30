@@ -1,0 +1,155 @@
+name: update
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      run:
+        description: Number of the core run that just ended, empty to only look for a new Chromium version
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  NAME: centralnguy3n
+  EMAIL: 322431684+centralnguy3n@users.noreply.github.com
+
+jobs:
+  next:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      action: ${{ steps.next.outputs.action }}
+      branch: ${{ steps.next.outputs.branch }}
+      version: ${{ steps.next.outputs.version }}
+      commit: ${{ steps.next.outputs.commit }}
+      run: ${{ steps.next.outputs.run }}
+      state: ${{ steps.next.outputs.state }}
+      failed: ${{ steps.next.outputs.failed }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Wait for the end of the core run
+        if: inputs.run
+        env:
+          RUN: ${{ inputs.run }}
+        run: |
+          [[ "$RUN" =~ ^[0-9]+$ ]]
+          until [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" --jq .status)" = completed ]; do sleep 10; done
+      - id: next
+        run: python3 tools/update.py next
+
+  patches:
+    needs: next
+    if: contains(fromJSON('["port", "repair"]'), needs.next.outputs.action)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.next.outputs.action == 'repair' && needs.next.outputs.branch || 'main' }}
+          persist-credentials: false
+      - id: port
+        name: Move the patches to the new version
+        if: needs.next.outputs.action == 'port'
+        env:
+          VERSION: ${{ needs.next.outputs.version }}
+          COMMIT: ${{ needs.next.outputs.commit }}
+        run: python3 tools/update.py port "$VERSION" "$COMMIT"
+      - name: Collect the errors of the build
+        if: needs.next.outputs.action == 'repair'
+        env:
+          FAILED: ${{ needs.next.outputs.failed }}
+        run: python3 tools/update.py repair "$FAILED"
+      - name: Let Claude correct the patches
+        if: needs.next.outputs.action == 'repair' || steps.port.outputs.conflicts == 'true'
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          GH_TOKEN: ''
+        run: |
+          [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || { echo '::error::Add the secret CLAUDE_CODE_OAUTH_TOKEN to this repository.'; exit 1; }
+          curl -fsSL https://claude.ai/install.sh | bash -s stable
+          ~/.local/bin/claude -p "$(cat tools/repair.md)" --model opus --max-turns 200 --permission-mode dontAsk \
+            --tools Read,Edit,Write,Grep,Glob,Bash \
+            --allowedTools Read Grep Glob 'Edit(work/**)' 'Bash(python3 tools/update.py continue)'
+      - name: Write the patches back
+        run: python3 tools/update.py collect
+      - uses: actions/upload-artifact@v7
+        with:
+          name: patches
+          path: |
+            patches
+            version.json
+          retention-days: 5
+
+  start:
+    needs: [next, patches]
+    if: ${{ !cancelled() && (needs.next.outputs.action == 'build' || needs.patches.result == 'success') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: write
+      contents: write
+    env:
+      BRANCH: ${{ needs.next.outputs.branch }}
+      RUN: ${{ needs.next.outputs.run }}
+      STATE: ${{ needs.next.outputs.state }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.next.outputs.action == 'port' && 'main' || needs.next.outputs.branch }}
+      - name: Take the new patches
+        if: needs.patches.result == 'success'
+        run: rm patches/*.patch
+      - uses: actions/download-artifact@v8
+        if: needs.patches.result == 'success'
+        with:
+          name: patches
+      - name: Save the patches and start the build
+        run: |
+          git add patches version.json
+          if ! git diff --cached --quiet; then
+            git -c user.name="$NAME" -c user.email="$EMAIL" commit --quiet \
+              --message "Fit the patches to Chromium $(jq -r .version version.json)" \
+              --message 'Co-Authored-By: Claude <noreply@anthropic.com>'
+            git push --quiet origin "HEAD:refs/heads/$BRANCH"
+          fi
+          gh workflow run core.yml --ref "$BRANCH" -f run="$RUN" -f source="$STATE"
+
+  finish:
+    needs: next
+    if: needs.next.outputs.action == 'finish'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: write
+      contents: write
+    env:
+      BRANCH: ${{ needs.next.outputs.branch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Make the built version the current one
+        run: |
+          git -c user.name="$NAME" -c user.email="$EMAIL" merge --no-edit "origin/$BRANCH"
+          git push --quiet origin HEAD:refs/heads/main ":refs/heads/$BRANCH"
+      - name: Remove the runs that did not finish
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/core.yml/runs?branch=$BRANCH&per_page=100" \
+            --jq '.workflow_runs[] | select(.conclusion != "success") | .id' |
+            xargs -r -I{} gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/runs/{}"
