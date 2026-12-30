@@ -19,14 +19,14 @@ class NextTests(unittest.TestCase):
         version.write_text(json.dumps(CURRENT))
         self.enterContext(patch.object(update, "VERSION", version))
 
-    def step(self, branches=(), runs=(), states=(), steps=(), stable="159.0.9.9"):
+    def step(self, branches=(), runs=(), states=(), steps=(), stable="159.0.9.9", head="built"):
         def github(path):
             if path.startswith("branches"):
-                return [{"name": name} for name in ("main", *branches)]
+                return [{"name": name, "commit": {"sha": head}} for name in ("main", *branches)]
             if path.startswith("actions/workflows/core.yml/runs?branch=chromium-160&"):
                 return {"workflow_runs": list(runs)}
             if path.endswith("/jobs?per_page=100"):
-                return {"jobs": [{"id": 7, "steps": [{"name": name, "conclusion": "failure"} for name in steps]}]}
+                return {"jobs": [{"steps": [{"name": name, "conclusion": "failure"} for name in steps]}]}
             run = int(path.split("/")[2])
             return {"artifacts": [{"name": name, "expired": False} for owner, name in states if owner == run]}
 
@@ -48,7 +48,7 @@ class NextTests(unittest.TestCase):
     def test_saved_patches_without_a_build(self):
         self.assertEqual(
             self.step(branches=["chromium-160"]),
-            {"action": "build", "branch": "chromium-160", "run": "", "state": "", "failed": ""},
+            {"action": "build", "branch": "chromium-160", "run": "", "state": ""},
         )
 
     def test_running_build(self):
@@ -59,27 +59,27 @@ class NextTests(unittest.TestCase):
         self.assertEqual(self.step(["chromium-160"], runs), {"action": "finish", "branch": "chromium-160"})
 
     def test_failures_go_on_from_the_newest_state(self):
-        runs = [{"id": number, "status": "completed", "conclusion": "failure"} for number in (3, 2, 1)]
+        runs = [
+            {"id": number, "status": "completed", "conclusion": "failure", "head_sha": "built", "html_url": "address"}
+            for number in (3, 2, 1)
+        ]
         states = [(2, "state-2"), (2, "state-10"), (1, "state-11")]
-        wanted = {"branch": "chromium-160", "run": "2", "state": "state-10"}
-        self.assertEqual(
-            self.step(["chromium-160"], runs, states, ["Compile and save checkpoint"]),
-            wanted | {"action": "build", "failed": ""},
-        )
-        for name in update.REPAIRED_STEPS:
-            self.assertEqual(
-                self.step(["chromium-160"], runs, states, [name]), wanted | {"action": "repair", "failed": "3"}
-            )
+        wanted = {"action": "build", "branch": "chromium-160", "run": "2", "state": "state-10"}
+        self.assertEqual(self.step(["chromium-160"], runs, states, ["Compile and save checkpoint"]), wanted)
+        for name in update.PATCH_STEPS:
+            with self.assertRaisesRegex(RuntimeError, "correction.*address"):
+                self.step(["chromium-160"], runs, states, [name])
+            self.assertEqual(self.step(["chromium-160"], runs, states, [name], head="corrected"), wanted)
 
     def test_limit_of_builds(self):
-        run = {"id": 1, "status": "completed", "conclusion": "failure", "html_url": "address"}
+        run = {"id": 1, "status": "completed", "conclusion": "failure", "head_sha": "built", "html_url": "address"}
         self.assertEqual(self.step(["chromium-160"], [run] * (update.MOST_BUILDS - 1))["action"], "build")
         with self.assertRaisesRegex(RuntimeError, "address"):
             self.step(["chromium-160"], [run] * update.MOST_BUILDS)
 
-    def test_repaired_steps_exist(self):
+    def test_patch_steps_exist(self):
         workflow = (update.HERE / ".github" / "workflows" / "stage.yml").read_text(encoding="utf-8")
-        for name in update.REPAIRED_STEPS:
+        for name in update.PATCH_STEPS:
             self.assertIn(f"- name: {name}\n", workflow)
 
 
@@ -106,7 +106,7 @@ class PatchTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         for name, value in {
-            "WORK": "work", "VERSION": "version.json", "PATCHES": "patches", "CHANGES": "changes", "ERRORS": "errors",
+            "WORK": "work", "VERSION": "version.json", "PATCHES": "patches", "CHANGES": "changes",
         }.items():
             self.enterContext(patch.object(update, name, self.root / value))
         self.enterContext(patch.object(update, "unpack", self.unpack))
@@ -161,15 +161,9 @@ class PatchTests(unittest.TestCase):
         self.assertTrue(self.applied().endswith("last\nhook b\n"))
         self.assertIn("+hook a", (update.PATCHES / "0001-a.patch").read_text())
 
-    def test_repair_goes_to_the_last_patch_of_the_file(self):
-        log = "\n".join(f"2026-01-01T00:00:00.1Z {line}" for line in (
-            "Real: from the unit tests", "##[group]Run python tools/core.py build --minutes 120",
-            "[1/2 1.0s] CXX b.obj", "FAILED: a.obj", "a.cc(1): error: bad", "[2/2 1.0s] CXX c.obj",
-        ))
-        jobs = {"jobs": [{"id": 7, "steps": [{"name": "Report compilation failure", "conclusion": "failure"}]}]}
-        with patch.object(update, "github", return_value=jobs), patch.object(update, "github_text", return_value=log):
-            update.prepare_repair("5")
-        self.assertEqual(update.ERRORS.read_text(), "FAILED: a.obj\na.cc(1): error: bad\n")
+    def test_correction_goes_to_the_last_patch_of_the_file(self):
+        update.start_work("old")
+        update.apply_patches()
         file = update.WORK / "base" / "a.cc"
         file.write_text(self.applied().replace("hook b", "hook c"), encoding="utf-8", newline="\n")
         (update.WORK / "base" / "b.h").write_text("new\n", encoding="utf-8", newline="\n")

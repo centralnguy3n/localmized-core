@@ -15,14 +15,12 @@ HERE = Path(__file__).resolve().parent.parent
 WORK = HERE / "work"
 VERSION = HERE / "version.json"
 PATCHES = HERE / "patches"
-ERRORS = HERE / "work-errors.txt"
 CHANGES = HERE / "work-changes.diff"
 SOURCE = "https://chromium.googlesource.com/chromium/src"
 CATALOG = "https://chromiumdash.appspot.com"
 BRANCH = "chromium-"
 MOST_BUILDS = 8
-MOST_ERROR_LINES = 400
-REPAIRED_STEPS = {"Report compilation failure", "Test browser startup from extracted ZIP"}
+PATCH_STEPS = {"Report compilation failure", "Test browser startup from extracted ZIP"}
 SUFFIXES = {".cc", ".gn", ".h", ".idl", ".mojom"}
 CONTEXT = (
     "base",
@@ -59,15 +57,12 @@ def read_json(address):
         return json.load(answer)
 
 
-def github_text(path):
-    return subprocess.run(
+def github(path):
+    result = subprocess.run(
         ["gh", "api", f"repos/{os.environ['GITHUB_REPOSITORY']}/{path}"],
         capture_output=True, text=True, encoding="utf-8", check=True,
-    ).stdout
-
-
-def github(path):
-    return json.loads(github_text(path))
+    )
+    return json.loads(result.stdout)
 
 
 def numbers(version):
@@ -97,13 +92,13 @@ def newest_state(runs):
 
 def failed_steps(run):
     jobs = github(f"actions/runs/{run}/jobs?per_page=100")["jobs"]
-    return {step["name"]: job["id"] for job in jobs for step in job["steps"] if step["conclusion"] == "failure"}
+    return {step["name"] for job in jobs for step in job["steps"] if step["conclusion"] == "failure"}
 
 
 def next_step():
     current = json.loads(VERSION.read_text())["version"]
-    names = [branch["name"] for branch in github("branches?per_page=100")]
-    major = max((int(name.removeprefix(BRANCH)) for name in names if re.fullmatch(rf"{BRANCH}\d+", name)), default=0)
+    heads = {branch["name"]: branch["commit"]["sha"] for branch in github("branches?per_page=100")}
+    major = max((int(name.removeprefix(BRANCH)) for name in heads if re.fullmatch(rf"{BRANCH}\d+", name)), default=0)
     if major <= numbers(current)[0]:
         version, commit = newest_stable()
         if numbers(version)[0] <= numbers(current)[0]:
@@ -117,12 +112,10 @@ def next_step():
         return {"action": "finish", "branch": branch}
     if len(runs) >= MOST_BUILDS:
         raise RuntimeError(f"Chromium {major} was not built in {MOST_BUILDS} runs. Last run: {runs[0]['html_url']}")
+    if runs and runs[0]["head_sha"] == heads[branch] and failed_steps(runs[0]["id"]) & PATCH_STEPS:
+        raise RuntimeError(f"The patches of {branch} need a correction. Failed run: {runs[0]['html_url']}")
     run, state = newest_state(runs)
-    broken = runs and failed_steps(runs[0]["id"]).keys() & REPAIRED_STEPS
-    return {
-        "action": "repair" if broken else "build",
-        "branch": branch, "run": run, "state": state, "failed": str(runs[0]["id"]) if broken else "",
-    }
+    return {"action": "build", "branch": branch, "run": run, "state": state}
 
 
 def unpack(commit, folder):
@@ -197,29 +190,6 @@ def proceed():
     report()
 
 
-def failure_text(log):
-    kept = []
-    left = 0
-    for line in log.partition("Run python tools/core.py ")[2].splitlines():
-        text = line.partition("Z ")[2]
-        if re.search(r"FAILED:|error:|RuntimeError:|^Real:|^With identity:", text):
-            left = 12
-        elif re.match(r"\[\d+/\d+ ", text):
-            left = 0
-        if left:
-            kept.append(text[:400])
-            left -= 1
-    return "\n".join(kept[:MOST_ERROR_LINES]) + "\n"
-
-
-def prepare_repair(run):
-    steps = failed_steps(run)
-    log = github_text(f"actions/jobs/{next(steps[name] for name in REPAIRED_STEPS if name in steps)}/logs")
-    ERRORS.write_text(failure_text(log), encoding="utf-8")
-    start_work(json.loads(VERSION.read_text())["commit"])
-    apply_patches()
-
-
 def fold():
     git("add", "--all")
     owners = {}
@@ -261,17 +231,19 @@ def main():
     moved.add_argument("version")
     moved.add_argument("commit")
     commands.add_parser("continue")
-    commands.add_parser("repair").add_argument("run")
+    commands.add_parser("open")
     commands.add_parser("collect")
     args = parser.parse_args()
     if args.command == "next":
         output(next_step())
     elif args.command == "port":
-        output({"conflicts": str(port(args.version, args.commit)).lower()})
+        if port(args.version, args.commit):
+            sys.exit(f"The patches do not fit Chromium {args.version} by themselves.")
     elif args.command == "continue":
         proceed()
-    elif args.command == "repair":
-        prepare_repair(args.run)
+    elif args.command == "open":
+        start_work(json.loads(VERSION.read_text())["commit"])
+        apply_patches()
     else:
         collect()
 

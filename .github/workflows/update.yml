@@ -37,7 +37,6 @@ jobs:
       commit: ${{ steps.next.outputs.commit }}
       run: ${{ steps.next.outputs.run }}
       state: ${{ steps.next.outputs.state }}
-      failed: ${{ steps.next.outputs.failed }}
     steps:
       - uses: actions/checkout@v7
       - name: Wait for the end of the core run
@@ -52,42 +51,18 @@ jobs:
 
   patches:
     needs: next
-    if: contains(fromJSON('["port", "repair"]'), needs.next.outputs.action)
+    if: needs.next.outputs.action == 'port'
     runs-on: ubuntu-latest
-    timeout-minutes: 120
-    permissions:
-      actions: read
-      contents: read
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.next.outputs.action == 'repair' && needs.next.outputs.branch || 'main' }}
-          persist-credentials: false
-      - id: port
-        name: Move the patches to the new version
-        if: needs.next.outputs.action == 'port'
+      - name: Move the patches to the new version
         env:
           VERSION: ${{ needs.next.outputs.version }}
           COMMIT: ${{ needs.next.outputs.commit }}
-        run: python3 tools/update.py port "$VERSION" "$COMMIT"
-      - name: Collect the errors of the build
-        if: needs.next.outputs.action == 'repair'
-        env:
-          FAILED: ${{ needs.next.outputs.failed }}
-        run: python3 tools/update.py repair "$FAILED"
-      - name: Let Claude correct the patches
-        if: needs.next.outputs.action == 'repair' || steps.port.outputs.conflicts == 'true'
-        env:
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          GH_TOKEN: ''
         run: |
-          [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || { echo '::error::Add the secret CLAUDE_CODE_OAUTH_TOKEN to this repository.'; exit 1; }
-          curl -fsSL https://claude.ai/install.sh | bash -s stable
-          ~/.local/bin/claude -p "$(cat tools/repair.md)" --model opus --max-turns 200 --permission-mode dontAsk \
-            --tools Read,Edit,Write,Grep,Glob,Bash \
-            --allowedTools Read Grep Glob 'Edit(work/**)' 'Bash(python3 tools/update.py continue)'
-      - name: Write the patches back
-        run: python3 tools/update.py collect
+          python3 tools/update.py port "$VERSION" "$COMMIT"
+          python3 tools/update.py collect
       - uses: actions/upload-artifact@v7
         with:
           name: patches
@@ -124,8 +99,7 @@ jobs:
           git add patches version.json
           if ! git diff --cached --quiet; then
             git -c user.name="$NAME" -c user.email="$EMAIL" commit --quiet \
-              --message "Fit the patches to Chromium $(jq -r .version version.json)" \
-              --message 'Co-Authored-By: Claude <noreply@anthropic.com>'
+              --message "Fit the patches to Chromium $(jq -r .version version.json)"
             git push --quiet origin "HEAD:refs/heads/$BRANCH"
           fi
           gh workflow run core.yml --ref "$BRANCH" -f run="$RUN" -f source="$STATE"
