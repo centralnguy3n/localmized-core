@@ -23,10 +23,10 @@ index 23dbd14..9f7c9e9 100644
    std::optional<int> cores;
    std::optional<double> memory_gb;
 diff --git a/third_party/blink/renderer/core/exported/web_view_impl.cc b/third_party/blink/renderer/core/exported/web_view_impl.cc
-index 8f1bbc2..b06965b 100644
+index b197d6d..04da281 100644
 --- a/third_party/blink/renderer/core/exported/web_view_impl.cc
 +++ b/third_party/blink/renderer/core/exported/web_view_impl.cc
-@@ -50,6 +50,7 @@
+@@ -52,6 +52,7 @@
  #include "third_party/blink/public/common/fingerprinting_protection/noise_token.h"
  #include "third_party/blink/public/common/history/session_history_constants.h"
  #include "third_party/blink/public/common/input/web_input_event.h"
@@ -34,7 +34,7 @@ index 8f1bbc2..b06965b 100644
  #include "third_party/blink/public/common/page/color_provider_color_maps.h"
  #include "third_party/blink/public/common/page/page_zoom.h"
  #include "third_party/blink/public/common/renderer_preferences/renderer_preferences.h"
-@@ -1792,6 +1793,17 @@ void WebView::ApplyWebPreferences(const web_pref::WebPreferences& prefs,
+@@ -1797,6 +1798,17 @@ void WebView::ApplyWebPreferences(const web_pref::WebPreferences& prefs,
    settings->SetPrimaryPointerType(prefs.primary_pointer_type);
    settings->SetAvailableHoverTypes(prefs.available_hover_types);
    settings->SetPrimaryHoverType(prefs.primary_hover_type);
